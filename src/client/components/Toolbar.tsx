@@ -22,15 +22,19 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { useMemo, useRef } from 'react';
+import { useMemo, useRef, type RefObject } from 'react';
 import type { ThemePreference } from '../../shared/schema.ts';
 import type { WorkspaceToolPointer } from '../editor/MindmapCanvas.tsx';
-import { detectShortcutPlatform } from '../state/platformShortcuts.ts';
+import {
+  detectShortcutPlatform,
+  getToolbarActionShortcuts,
+} from '../state/platformShortcuts.ts';
 
 interface ToolbarProps {
   themePreference: ThemePreference;
   activeTool: WorkspaceToolPointer;
   hasActiveBoard: boolean;
+  imageInputRef?: RefObject<HTMLInputElement | null>;
   onUndo: () => void;
   onRedo: () => void;
   onZoomIn: () => void;
@@ -48,23 +52,43 @@ interface ToolbarProps {
 
 const TOOL_BUTTONS: ReadonlyArray<{
   pointer: WorkspaceToolPointer;
-  label: string;
   Icon: typeof MousePointer;
 }> = [
-  { pointer: 'selection', label: 'Select (Esc)', Icon: MousePointer },
-  { pointer: 'hand', label: 'Pan (Space+Drag)', Icon: Hand },
-  { pointer: 'rectangle', label: 'Rectangle', Icon: Square },
-  { pointer: 'ellipse', label: 'Ellipse', Icon: Circle },
-  { pointer: 'diamond', label: 'Diamond', Icon: Diamond },
-  { pointer: 'straight', label: 'Arrow Connector', Icon: MoveUpRight },
-  { pointer: 'text', label: 'Text Box', Icon: Type },
-  { pointer: 'freehand', label: 'Freehand Pen', Icon: Pencil },
+  { pointer: 'selection', Icon: MousePointer },
+  { pointer: 'hand', Icon: Hand },
+  { pointer: 'rectangle', Icon: Square },
+  { pointer: 'ellipse', Icon: Circle },
+  { pointer: 'diamond', Icon: Diamond },
+  { pointer: 'straight', Icon: MoveUpRight },
+  { pointer: 'text', Icon: Type },
+  { pointer: 'freehand', Icon: Pencil },
 ];
+
+function ToolbarTooltip({
+  label,
+  shortcut,
+  alignRight = false,
+}: {
+  label: string;
+  shortcut?: string;
+  alignRight?: boolean;
+}) {
+  return (
+    <span
+      className={`toolbar-tooltip${alignRight ? ' toolbar-tooltip-right' : ''}`}
+      aria-hidden="true"
+    >
+      <span className="toolbar-tooltip-label">{label}</span>
+      {shortcut !== undefined && <kbd className="toolbar-tooltip-kbd">{shortcut}</kbd>}
+    </span>
+  );
+}
 
 export function Toolbar({
   themePreference,
   activeTool,
   hasActiveBoard,
+  imageInputRef,
   onUndo,
   onRedo,
   onZoomIn,
@@ -79,41 +103,51 @@ export function Toolbar({
   onOpenExport,
   onOpenShortcuts,
 }: ToolbarProps) {
-  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const internalImageInputRef = useRef<HTMLInputElement | null>(null);
+  const resolvedImageInputRef = imageInputRef ?? internalImageInputRef;
   const shortcutPlatform = useMemo(() => detectShortcutPlatform(), []);
-  const undoTooltip = shortcutPlatform === 'mac' ? 'Undo (⌘Z)' : 'Undo (Ctrl+Z)';
-  const redoTooltip = shortcutPlatform === 'mac' ? 'Redo (⇧⌘Z)' : 'Redo (Ctrl+Shift+Z)';
+  const hints = useMemo(() => getToolbarActionShortcuts(shortcutPlatform), [shortcutPlatform]);
 
   return (
     <div className="app-header-center" role="toolbar" aria-label="Workspace actions">
       <div className="toolbar-group" role="group" aria-label="Canvas drawing tools">
-        {TOOL_BUTTONS.map(({ pointer, label, Icon }) => (
-          <button
-            key={pointer}
-            type="button"
-            className={`icon-btn ${activeTool === pointer ? 'active' : ''}`}
-            title={label}
-            aria-label={label}
-            disabled={!hasActiveBoard}
-            onClick={() => onSelectTool(pointer)}
-            data-testid={`tool-${pointer}`}
-          >
-            <Icon size={14} />
-          </button>
-        ))}
+        {TOOL_BUTTONS.map(({ pointer, Icon }) => {
+          const hint = hints.tools[pointer];
+          return (
+            <button
+              key={pointer}
+              type="button"
+              className={`icon-btn ${activeTool === pointer ? 'active' : ''}`}
+              aria-label={hint.label}
+              aria-keyshortcuts={hint.ariaKeyShortcuts}
+              data-shortcut={hint.shortcut}
+              disabled={!hasActiveBoard}
+              onClick={() => onSelectTool(pointer)}
+              data-testid={`tool-${pointer}`}
+            >
+              <Icon size={14} />
+              <ToolbarTooltip label={hint.label} shortcut={hint.shortcut} />
+            </button>
+          );
+        })}
         <button
           type="button"
           className="icon-btn"
-          title="Insert local image (PNG/JPEG/WebP)"
-          aria-label="Insert Image"
+          aria-label={hints.insertImage.label}
+          aria-keyshortcuts={hints.insertImage.ariaKeyShortcuts}
+          data-shortcut={hints.insertImage.shortcut}
           disabled={!hasActiveBoard}
-          onClick={() => imageInputRef.current?.click()}
+          onClick={() => resolvedImageInputRef.current?.click()}
           data-testid="tool-insert-image"
         >
           <ImagePlus size={14} />
+          <ToolbarTooltip
+            label={`${hints.insertImage.label} (PNG/JPEG/WebP)`}
+            shortcut={hints.insertImage.shortcut}
+          />
         </button>
         <input
-          ref={imageInputRef}
+          ref={resolvedImageInputRef}
           type="file"
           accept="image/png,image/jpeg,image/webp"
           style={{ display: 'none' }}
@@ -132,22 +166,26 @@ export function Toolbar({
         <button
           type="button"
           className="icon-btn"
-          title={undoTooltip}
-          aria-label="Undo"
+          aria-label={hints.undo.label}
+          aria-keyshortcuts={hints.undo.ariaKeyShortcuts}
+          data-shortcut={hints.undo.shortcut}
           disabled={!hasActiveBoard}
           onClick={onUndo}
         >
           <Undo2 size={15} />
+          <ToolbarTooltip label={hints.undo.label} shortcut={hints.undo.shortcut} />
         </button>
         <button
           type="button"
           className="icon-btn"
-          title={redoTooltip}
-          aria-label="Redo"
+          aria-label={hints.redo.label}
+          aria-keyshortcuts={hints.redo.ariaKeyShortcuts}
+          data-shortcut={hints.redo.shortcut}
           disabled={!hasActiveBoard}
           onClick={onRedo}
         >
           <Redo2 size={15} />
+          <ToolbarTooltip label={hints.redo.label} shortcut={hints.redo.shortcut} />
         </button>
       </div>
 
@@ -155,32 +193,38 @@ export function Toolbar({
         <button
           type="button"
           className="icon-btn"
-          title="Zoom Out"
-          aria-label="Zoom Out"
+          aria-label={hints.zoomOut.label}
+          aria-keyshortcuts={hints.zoomOut.ariaKeyShortcuts}
+          data-shortcut={hints.zoomOut.shortcut}
           disabled={!hasActiveBoard}
           onClick={onZoomOut}
         >
           <ZoomOut size={15} />
+          <ToolbarTooltip label={hints.zoomOut.label} shortcut={hints.zoomOut.shortcut} />
         </button>
         <button
           type="button"
           className="icon-btn"
-          title="Fit Canvas"
-          aria-label="Fit Canvas"
+          aria-label={hints.fitView.label}
+          aria-keyshortcuts={hints.fitView.ariaKeyShortcuts}
+          data-shortcut={hints.fitView.shortcut}
           disabled={!hasActiveBoard}
           onClick={onFitView}
         >
           <Maximize2 size={15} />
+          <ToolbarTooltip label={hints.fitView.label} shortcut={hints.fitView.shortcut} />
         </button>
         <button
           type="button"
           className="icon-btn"
-          title="Zoom In"
-          aria-label="Zoom In"
+          aria-label={hints.zoomIn.label}
+          aria-keyshortcuts={hints.zoomIn.ariaKeyShortcuts}
+          data-shortcut={hints.zoomIn.shortcut}
           disabled={!hasActiveBoard}
           onClick={onZoomIn}
         >
           <ZoomIn size={15} />
+          <ToolbarTooltip label={hints.zoomIn.label} shortcut={hints.zoomIn.shortcut} />
         </button>
       </div>
 
@@ -188,35 +232,35 @@ export function Toolbar({
         <button
           type="button"
           className={`icon-btn ${themePreference === 'light' ? 'active' : ''}`}
-          title="Light theme"
           aria-label="Light theme"
           data-testid="theme-btn-light"
           onClick={() => onSelectTheme('light')}
         >
           <Sun size={14} />
           Light
+          <ToolbarTooltip label="Light theme" />
         </button>
         <button
           type="button"
           className={`icon-btn ${themePreference === 'dark' ? 'active' : ''}`}
-          title="Dark theme"
           aria-label="Dark theme"
           data-testid="theme-btn-dark"
           onClick={() => onSelectTheme('dark')}
         >
           <Moon size={14} />
           Dark
+          <ToolbarTooltip label="Dark theme" />
         </button>
         <button
           type="button"
           className={`icon-btn ${themePreference === 'system' ? 'active' : ''}`}
-          title="System theme"
           aria-label="System theme"
           data-testid="theme-btn-system"
           onClick={() => onSelectTheme('system')}
         >
           <Monitor size={14} />
           System
+          <ToolbarTooltip label="System theme" />
         </button>
       </div>
 
@@ -261,11 +305,17 @@ export function Toolbar({
         <button
           type="button"
           className="icon-btn"
-          title="Keyboard Shortcuts"
-          aria-label="Keyboard Shortcuts"
+          aria-label={hints.shortcuts.label}
+          aria-keyshortcuts={hints.shortcuts.ariaKeyShortcuts}
+          data-shortcut={hints.shortcuts.shortcut}
           onClick={onOpenShortcuts}
         >
           <Keyboard size={15} />
+          <ToolbarTooltip
+            label={hints.shortcuts.label}
+            shortcut={hints.shortcuts.shortcut}
+            alignRight
+          />
         </button>
       </div>
     </div>

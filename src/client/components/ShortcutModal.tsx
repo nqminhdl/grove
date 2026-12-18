@@ -24,10 +24,19 @@ export function ShortcutModal({ open, onClose }: ShortcutModalProps) {
   const [platform, setPlatform] = useState<ShortcutPlatform>(detectedPlatform);
 
   useEffect(() => {
-    if (open) {
-      setPlatform(detectShortcutPlatform());
+    if (!open) {
+      return undefined;
     }
-  }, [open]);
+    setPlatform(detectShortcutPlatform());
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose, open]);
 
   if (!open) {
     return null;

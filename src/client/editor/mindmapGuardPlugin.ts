@@ -10,6 +10,7 @@ import {
   getSelectedElements,
   PlaitBoard,
   PlaitPointerType,
+  Transforms,
   type PlaitOperation,
   type PlaitOptionsBoard,
   type PlaitPlugin,
@@ -33,6 +34,10 @@ import {
   type SanitizableCanvasElement,
   type SanitizableMindNode,
 } from '../../shared/sanitize.ts';
+import {
+  detectShortcutPlatform,
+  resolveWorkspaceShortcutAction,
+} from '../state/platformShortcuts.ts';
 import { FREEHAND_POINTER, isFreehandElement } from './freehandPlugin.ts';
 
 export type WarningNotifier = (message: string) => void;
@@ -41,6 +46,19 @@ export interface LocalWorkspacePluginOptions {
   onWarning?: WarningNotifier;
   onUploadAsset?: (file: File) => Promise<CommonImageItem | null>;
   onPointerSynced?: (pointer: string) => void;
+  onTriggerInsertImage?: () => void;
+  onOpenShortcuts?: () => void;
+}
+
+function isEditableDomTarget(target: EventTarget | null): boolean {
+  if (typeof Element === 'undefined' || !(target instanceof Element)) {
+    return false;
+  }
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+    return true;
+  }
+  return target.closest('[contenteditable="true"], [contenteditable=""]') !== null;
 }
 
 const ALLOWED_CANVAS_ELEMENT_TYPES = new Set([
@@ -187,7 +205,7 @@ export function createLocalMindmapGuardPlugin(
 ): PlaitPlugin {
   const opts: LocalWorkspacePluginOptions =
     typeof configOrWarning === 'function' ? { onWarning: configOrWarning } : (configOrWarning ?? {});
-  const { onWarning, onUploadAsset, onPointerSynced } = opts;
+  const { onWarning, onUploadAsset, onPointerSynced, onTriggerInsertImage, onOpenShortcuts } = opts;
 
   return (baseBoard: PlaitBoard): PlaitBoard => {
     const board = baseBoard as PlaitBoard & {
@@ -213,7 +231,8 @@ export function createLocalMindmapGuardPlugin(
       };
     };
 
-    const { apply, applyTheme, insertFragment, keyDown, globalPointerUp } = board;
+    const { apply, applyTheme, insertFragment, keyDown, globalKeyDown, globalPointerUp } = board;
+    const handledShortcutEvents = new WeakSet<KeyboardEvent>();
 
     board.applyTheme = (element) => {
       if (PlaitMind.isMind(element)) {
@@ -291,11 +310,113 @@ export function createLocalMindmapGuardPlugin(
       };
     };
 
+    board.globalKeyDown = (event: KeyboardEvent) => {
+      if (!PlaitBoard.isReadonly(board)) {
+        const selected = getSelectedElements(board);
+        const firstSelected = selected[0];
+        const isSingleMindSelected =
+          selected.length === 1 &&
+          firstSelected !== undefined &&
+          (PlaitMindElementHelper.isMindElement(board, firstSelected) || PlaitMind.isMind(firstSelected));
+        const hasOpenDialog =
+          typeof document !== 'undefined' && document.querySelector('[role="dialog"]') !== null;
+        const action = resolveWorkspaceShortcutAction(event, detectShortcutPlatform(), {
+          isTextEditing: PlaitBoard.hasBeenTextEditing(board) || isEditableDomTarget(event.target),
+          hasOpenDialog,
+          isSingleMindSelected,
+        });
+
+        if (action !== null) {
+          if (action.type === 'escape') {
+            globalKeyDown(event);
+            if (PlaitBoard.getPointer(board) !== PlaitPointerType.selection) {
+              setCreationMode(board, undefined as unknown as BoardCreationMode);
+              BoardTransforms.updatePointerType(board, PlaitPointerType.selection);
+              onPointerSynced?.(PlaitPointerType.selection);
+              handledShortcutEvents.add(event);
+              event.preventDefault();
+            } else if (selected.length > 0) {
+              Transforms.setSelection(board, null);
+              handledShortcutEvents.add(event);
+              event.preventDefault();
+            }
+            return;
+          }
+
+          if (action.type === 'selectTool') {
+            if (action.pointer === 'selection') {
+              globalKeyDown(event);
+            }
+            const isDrawingTool = action.pointer !== 'selection' && action.pointer !== 'hand';
+            if (isDrawingTool) {
+              setCreationMode(board, BoardCreationMode.drawing);
+            } else {
+              setCreationMode(board, undefined as unknown as BoardCreationMode);
+            }
+            BoardTransforms.updatePointerType(board, action.pointer);
+            onPointerSynced?.(action.pointer);
+            handledShortcutEvents.add(event);
+            event.preventDefault();
+            return;
+          }
+
+          if (action.type === 'insertImage') {
+            handledShortcutEvents.add(event);
+            event.preventDefault();
+            onTriggerInsertImage?.();
+            return;
+          }
+
+          if (action.type === 'openShortcuts') {
+            handledShortcutEvents.add(event);
+            event.preventDefault();
+            onOpenShortcuts?.();
+            return;
+          }
+
+          if (action.type === 'undo') {
+            handledShortcutEvents.add(event);
+            event.preventDefault();
+            board.undo();
+            return;
+          }
+
+          if (action.type === 'redo') {
+            handledShortcutEvents.add(event);
+            event.preventDefault();
+            board.redo();
+            return;
+          }
+
+          if (action.type === 'zoomIn') {
+            handledShortcutEvents.add(event);
+            event.preventDefault();
+            BoardTransforms.updateZoom(board, Math.min(4, board.viewport.zoom + 0.15));
+            return;
+          }
+
+          if (action.type === 'zoomOut') {
+            handledShortcutEvents.add(event);
+            event.preventDefault();
+            BoardTransforms.updateZoom(board, Math.max(0.2, board.viewport.zoom - 0.15));
+            return;
+          }
+
+          if (action.type === 'fitView') {
+            handledShortcutEvents.add(event);
+            event.preventDefault();
+            BoardTransforms.fitViewport(board);
+            return;
+          }
+        }
+      }
+
+      globalKeyDown(event);
+    };
+
     board.keyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && PlaitBoard.getPointer(board) !== PlaitPointerType.selection) {
-        setCreationMode(board, undefined as unknown as BoardCreationMode);
-        BoardTransforms.updatePointerType(board, PlaitPointerType.selection);
-        onPointerSynced?.(PlaitPointerType.selection);
+      if (handledShortcutEvents.has(event)) {
+        return;
       }
       if ((event.key === 'm' || event.key === 'M') && !event.metaKey && !event.ctrlKey) {
         return;

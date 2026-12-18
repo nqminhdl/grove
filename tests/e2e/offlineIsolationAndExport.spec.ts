@@ -622,7 +622,7 @@ test.describe('Local Mindmap Workspace E2E', () => {
     expect(collectedCsp).toEqual([]);
   });
 
-  test('auto-detects OS shortcuts in ShortcutModal and Toolbar tooltips', async ({ page, context }) => {
+  test('auto-detects OS shortcuts in ShortcutModal and Toolbar hover tooltips with active hotkeys', async ({ page, context }) => {
     const guards = attachOfflineAndSecurityGuards(page);
 
     // 1) Simulate macOS browser navigator
@@ -632,10 +632,55 @@ test.describe('Local Mindmap Workspace E2E', () => {
     });
     await page.goto('/');
     await expect(page.getByTestId('save-status-pill')).toHaveText('Saved', { timeout: 10_000 });
-    await expect(page.getByRole('button', { name: 'Undo' })).toHaveAttribute('title', 'Undo (⌘Z)');
-    await expect(page.getByRole('button', { name: 'Redo' })).toHaveAttribute('title', 'Redo (⇧⌘Z)');
 
-    await page.getByRole('button', { name: 'Keyboard Shortcuts' }).click();
+    const rectBtn = page.getByTestId('tool-rectangle');
+    await rectBtn.hover();
+    await expect(rectBtn.locator('.toolbar-tooltip')).toBeVisible();
+    await expect(rectBtn.locator('.toolbar-tooltip-label')).toHaveText('Rectangle');
+    await expect(rectBtn.locator('.toolbar-tooltip-kbd')).toHaveText('R');
+
+    const penBtn = page.getByTestId('tool-freehand');
+    await penBtn.hover();
+    await expect(penBtn.locator('.toolbar-tooltip')).toBeVisible();
+    await expect(penBtn.locator('.toolbar-tooltip-kbd')).toHaveText('P');
+
+    const undoBtn = page.getByRole('button', { name: 'Undo' });
+    await undoBtn.hover();
+    await expect(undoBtn.locator('.toolbar-tooltip')).toBeVisible();
+    await expect(undoBtn.locator('.toolbar-tooltip-kbd')).toHaveText('⌘Z');
+
+    const redoBtn = page.getByRole('button', { name: 'Redo' });
+    await redoBtn.hover();
+    await expect(redoBtn.locator('.toolbar-tooltip')).toBeVisible();
+    await expect(redoBtn.locator('.toolbar-tooltip-kbd')).toHaveText('⇧⌘Z');
+
+    const zoomInBtn = page.getByRole('button', { name: 'Zoom In' });
+    await zoomInBtn.hover();
+    await expect(zoomInBtn.locator('.toolbar-tooltip')).toBeVisible();
+    await expect(zoomInBtn.locator('.toolbar-tooltip-kbd')).toHaveText('⌘=');
+
+    const fitBtn = page.getByRole('button', { name: 'Fit Canvas' });
+    await fitBtn.hover();
+    await expect(fitBtn.locator('.toolbar-tooltip')).toBeVisible();
+    await expect(fitBtn.locator('.toolbar-tooltip-kbd')).toHaveText('⌘⇧+');
+
+    // Keyboard hotkeys work directly on canvas workspace without clicking tools
+    await page.keyboard.press('r');
+    await expect(rectBtn).toHaveClass(/active/);
+    await page.keyboard.press('o');
+    await expect(page.getByTestId('tool-ellipse')).toHaveClass(/active/);
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('tool-selection')).toHaveClass(/active/);
+
+    // Mindmap node type-to-edit remains intact when a mindmap node is selected
+    await page.locator('.board-host-svg .plait-text-container').first().click();
+    await page.keyboard.press('r');
+    await expect(rectBtn).not.toHaveClass(/active/);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+
+    // Question mark opens ShortcutModal and Escape closes it cleanly
+    await page.keyboard.press('?');
     await expect(page.getByTestId('shortcut-modal')).toBeVisible();
     await expect(page.getByTestId('shortcut-detected-os')).toContainText('macOS');
     await expect(page.getByTestId('shortcut-os-mac')).toHaveClass(/active/);
@@ -646,7 +691,8 @@ test.describe('Local Mindmap Workspace E2E', () => {
     await page.getByTestId('shortcut-os-win').click();
     await expect(page.getByTestId('shortcut-os-win')).toHaveClass(/active/);
     await expect(page.getByTestId('shortcut-modal')).toContainText('Ctrl + C / X / V');
-    await page.getByRole('button', { name: 'Done', exact: true }).click();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('shortcut-modal')).toHaveCount(0);
 
     // 2) Simulate Windows navigator in a second tab
     const winPage = await context.newPage();
@@ -660,7 +706,16 @@ test.describe('Local Mindmap Workspace E2E', () => {
     });
     await winPage.goto('/');
     await expect(winPage.getByTestId('save-status-pill')).toHaveText('Saved', { timeout: 10_000 });
-    await expect(winPage.getByRole('button', { name: 'Undo' })).toHaveAttribute('title', 'Undo (Ctrl+Z)');
+    const winUndoBtn = winPage.getByRole('button', { name: 'Undo' });
+    await winUndoBtn.hover();
+    await expect(winUndoBtn.locator('.toolbar-tooltip')).toBeVisible();
+    await expect(winUndoBtn.locator('.toolbar-tooltip-kbd')).toHaveText('Ctrl+Z');
+
+    const winZoomOutBtn = winPage.getByRole('button', { name: 'Zoom Out' });
+    await winZoomOutBtn.hover();
+    await expect(winZoomOutBtn.locator('.toolbar-tooltip')).toBeVisible();
+    await expect(winZoomOutBtn.locator('.toolbar-tooltip-kbd')).toHaveText('Ctrl+-');
+
     await winPage.getByRole('button', { name: 'Keyboard Shortcuts' }).click();
     await expect(winPage.getByTestId('shortcut-detected-os')).toContainText('Windows / Linux');
     await expect(winPage.getByTestId('shortcut-os-win')).toHaveClass(/active/);

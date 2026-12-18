@@ -86,6 +86,8 @@ interface MindmapCanvasProps {
   onSelectionChange: (selection: WorkspaceSelectionState) => void;
   onPointerChange: (pointer: WorkspaceToolPointer) => void;
   onWarning: (message: string) => void;
+  onTriggerInsertImage?: () => void;
+  onOpenShortcuts?: () => void;
   onControllerReady: (controller: MindmapEditorController | null) => void;
 }
 
@@ -543,9 +545,13 @@ export function MindmapCanvas({
   onSelectionChange,
   onPointerChange,
   onWarning,
+  onTriggerInsertImage,
+  onOpenShortcuts,
   onControllerReady,
 }: MindmapCanvasProps) {
   const boardRef = useRef<PlaitBoard | null>(null);
+  const shortcutHandlersRef = useRef({ onTriggerInsertImage, onOpenShortcuts });
+  shortcutHandlersRef.current = { onTriggerInsertImage, onOpenShortcuts };
   const initialElements = useMemo(
     () => structuredClone(boardRecord.document.elements) as unknown as PlaitElement[],
     // Keyed cleanly on boardRecord.id; App remounts via reloadEpoch when explicitly reloading.
@@ -579,6 +585,12 @@ export function MindmapCanvas({
         },
         onPointerSynced: (rawPtr) => {
           onPointerChange(toNormalizedPointer(rawPtr));
+        },
+        onTriggerInsertImage: () => {
+          shortcutHandlersRef.current.onTriggerInsertImage?.();
+        },
+        onOpenShortcuts: () => {
+          shortcutHandlersRef.current.onOpenShortcuts?.();
         },
       }),
     ];

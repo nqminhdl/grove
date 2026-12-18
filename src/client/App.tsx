@@ -76,6 +76,7 @@ export function App() {
   }>({ open: false, title: 'Board 1', folderId: null });
 
   const controllerRef = useRef<MindmapEditorController | null>(null);
+  const toolbarImageInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showWarningToast = useCallback((message: string): void => {
@@ -243,6 +244,7 @@ export function App() {
           themePreference={themePreference}
           activeTool={activeTool}
           hasActiveBoard={session.activeBoard !== null}
+          imageInputRef={toolbarImageInputRef}
           onUndo={() => controllerRef.current?.undo()}
           onRedo={() => controllerRef.current?.redo()}
           onZoomIn={() => controllerRef.current?.zoomIn()}
@@ -413,6 +415,8 @@ export function App() {
                 onSelectionChange={setSelection}
                 onPointerChange={setActiveTool}
                 onWarning={showWarningToast}
+                onTriggerInsertImage={() => toolbarImageInputRef.current?.click()}
+                onOpenShortcuts={() => setShowShortcutModal(true)}
                 onControllerReady={(ctrl) => {
                   controllerRef.current = ctrl;
                 }}
