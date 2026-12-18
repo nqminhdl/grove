@@ -1,0 +1,59 @@
+/** Canonical application database & backup schema version. */
+export const APP_SCHEMA_VERSION = 1 as const;
+
+/** Default loopback HTTP listening port. */
+export const DEFAULT_PORT = 47831;
+
+/** Default SQLite database path relative to working directory. */
+export const DEFAULT_DB_PATH = './data/mindmaps.db';
+
+/** Maximum HTTP body size for board save/create requests (4 MiB). */
+export const MAX_BOARD_SAVE_BYTES = 4 * 1024 * 1024;
+
+/** Maximum HTTP body size for workspace JSON backup import (64 MiB). */
+export const MAX_WORKSPACE_BACKUP_BYTES = 64 * 1024 * 1024;
+
+/** Maximum HTTP body size for settings updates (16 KiB). */
+export const MAX_SETTINGS_BYTES = 16 * 1024;
+
+/** Maximum raw Markdown import size (2 MiB). */
+export const MAX_MARKDOWN_INPUT_BYTES = 2 * 1024 * 1024;
+
+/** Maximum number of mindmap nodes allowed per board. */
+export const MAX_NODES_PER_BOARD = 5000;
+
+/** Maximum allowed mindmap tree nesting depth (root is depth 1). */
+export const MAX_TREE_DEPTH = 64;
+
+/** Maximum character length of a single mindmap node's topic text. */
+export const MAX_NODE_TOPIC_CHARS = 10000;
+
+/** Maximum in-memory operational undo stack depth per board session. */
+export const MAX_UNDO_STEPS = 100;
+
+/** Debounce interval before persisting local mindmap edits to SQLite. */
+export const AUTOSAVE_DEBOUNCE_MS = 750;
+
+/** Maximum width or height in pixels for PNG/JPEG raster export. */
+export const MAX_RASTER_EDGE_PX = 8192;
+
+/** Maximum total pixel count (width * height) for PNG/JPEG raster export. */
+export const MAX_RASTER_TOTAL_PIXELS = 33_554_432;
+
+/** Custom request header required on mutating loopback API requests. */
+export const CUSTOM_REQUEST_HEADER = 'x-requested-with';
+
+/** Static header value sent by the mindmap web client on mutating calls. */
+export const CUSTOM_REQUEST_HEADER_VALUE = 'mindmap-client';
+
+/** Preset theme node accent colors available in v1. */
+export const MINDMAP_NODE_COLOR_PRESETS = [
+  'default',
+  'blue',
+  'green',
+  'amber',
+  'purple',
+  'rose',
+] as const;
+
+export type MindmapNodeColorPreset = (typeof MINDMAP_NODE_COLOR_PRESETS)[number];

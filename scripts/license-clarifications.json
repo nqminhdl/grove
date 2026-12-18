@@ -1,0 +1,14 @@
+{
+  "@plait-board/markdown-to-drawnix@0.0.8": {
+    "licenses": "MIT",
+    "reason": "Package tarball includes LICENSE file with MIT License text (Copyright (c) 2025 Drawnix) but omits package.json license field."
+  },
+  "@plait-board/react-board@0.4.0-2": {
+    "licenses": "MIT",
+    "reason": "Published from plait-board/drawnix MIT-licensed monorepo without package.json license field."
+  },
+  "@plait-board/react-text@0.4.0-2": {
+    "licenses": "MIT",
+    "reason": "Published from plait-board/drawnix MIT-licensed monorepo without package.json license field."
+  }
+}

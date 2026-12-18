@@ -1,0 +1,53 @@
+@media print {
+  html,
+  body,
+  #root {
+    width: 100% !important;
+    height: 100% !important;
+    overflow: hidden !important;
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .app-shell,
+  .modal-backdrop,
+  .toast-banner,
+  .node-popover,
+  .app-header,
+  .app-sidebar {
+    visibility: hidden !important;
+    pointer-events: none !important;
+  }
+
+  .app-shell {
+    position: fixed !important;
+    inset: 0 !important;
+  }
+
+  .print-export-sheet {
+    position: fixed !important;
+    inset: 0 !important;
+    z-index: 9999 !important;
+    display: flex !important;
+    align-items: center;
+    justify-content: center;
+    width: 100vw !important;
+    height: 100vh !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-sizing: border-box;
+    page-break-inside: avoid;
+    break-inside: avoid;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .print-export-sheet svg {
+    max-width: 100% !important;
+    max-height: 100% !important;
+    width: auto !important;
+    height: auto !important;
+    display: block;
+  }
+}

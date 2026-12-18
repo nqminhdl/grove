@@ -1,0 +1,76 @@
+:root,
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg-app: #f6f7f9;
+  --bg-surface: #ffffff;
+  --bg-surface-elevated: #ffffff;
+  --bg-surface-hover: #eef2f6;
+  --bg-canvas: #ffffff;
+  --text-primary: #181c24;
+  --text-secondary: #5a6475;
+  --text-muted: #7a8599;
+  --border-subtle: #e1e5ec;
+  --border-strong: #c5ccd8;
+  --accent: #2563eb;
+  --accent-soft: #eff6ff;
+  --accent-contrast: #ffffff;
+  --success: #15803d;
+  --success-soft: #dcfce7;
+  --warning: #b45309;
+  --warning-soft: #fef3c7;
+  --danger: #b91c1c;
+  --danger-soft: #fee2e2;
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.12);
+  --node-default-fill: #f8fafc;
+  --node-default-stroke: #cbd5e1;
+  --node-default-text: #181c24;
+  --node-blue-fill: #dbeafe;
+  --node-blue-stroke: #3b82f6;
+  --node-green-fill: #dcfce7;
+  --node-green-stroke: #22c55e;
+  --node-amber-fill: #fef3c7;
+  --node-amber-stroke: #f59e0b;
+  --node-purple-fill: #f3e8ff;
+  --node-purple-stroke: #a855f7;
+  --node-rose-fill: #ffe4e6;
+  --node-rose-stroke: #f43f5e;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg-app: #0f1116;
+  --bg-surface: #171a21;
+  --bg-surface-elevated: #1e222c;
+  --bg-surface-hover: #252a36;
+  --bg-canvas: #141414;
+  --text-primary: #eef1f7;
+  --text-secondary: #a1abbe;
+  --text-muted: #768096;
+  --border-subtle: #2a303d;
+  --border-strong: #3e4659;
+  --accent: #60a5fa;
+  --accent-soft: rgba(96, 165, 250, 0.16);
+  --accent-contrast: #0b111e;
+  --success: #4ade80;
+  --success-soft: rgba(74, 222, 128, 0.15);
+  --warning: #fbbf24;
+  --warning-soft: rgba(251, 191, 36, 0.16);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.16);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.5);
+  --node-default-fill: #242934;
+  --node-default-stroke: #475569;
+  --node-default-text: #eef1f7;
+  --node-blue-fill: #1e3a5f;
+  --node-blue-stroke: #60a5fa;
+  --node-green-fill: #14532d;
+  --node-green-stroke: #4ade80;
+  --node-amber-fill: #451a03;
+  --node-amber-stroke: #fbbf24;
+  --node-purple-fill: #3b0764;
+  --node-purple-stroke: #c084fc;
+  --node-rose-fill: #4c0519;
+  --node-rose-stroke: #fb7185;
+}

@@ -1,0 +1,154 @@
+import path from 'node:path';
+import { DEFAULT_DB_PATH, DEFAULT_PORT } from '../shared/limits.ts';
+
+export interface CliOptions {
+  port: number;
+  dbPath: string;
+  dev: boolean;
+  dbCheck: boolean;
+  help: boolean;
+}
+
+export interface NodeSemver {
+  major: number;
+  minor: number;
+  patch: number;
+}
+
+export class CliConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CliConfigError';
+  }
+}
+
+export function parseNodeSemver(versionString: string): NodeSemver {
+  const cleaned = versionString.trim().replace(/^v/i, '').split('-')[0] ?? '';
+  const parts = cleaned.split('.');
+  const major = Number(parts[0] ?? 'NaN');
+  const minor = Number(parts[1] ?? '0');
+  const patch = Number(parts[2] ?? '0');
+  if (!Number.isInteger(major) || !Number.isInteger(minor) || !Number.isInteger(patch)) {
+    throw new CliConfigError(`Unable to parse Node.js version: "${versionString}".`);
+  }
+  return { major, minor, patch };
+}
+
+export function assertSupportedNodeVersion(versionString: string = process.versions.node): void {
+  const parsed = parseNodeSemver(versionString);
+  const supported = parsed.major > 22 || (parsed.major === 22 && parsed.minor >= 18);
+  if (!supported) {
+    throw new CliConfigError(
+      `Unsupported Node.js version ${versionString}. Node.js >=22.18.0 is required for built-in node:sqlite and native TypeScript execution. Upgrade Node.js (see .nvmrc) and retry.`,
+    );
+  }
+}
+
+function parsePortValue(raw: string, source: string): number {
+  if (!/^\d+$/.test(raw.trim())) {
+    throw new CliConfigError(`Invalid ${source} value "${raw}": expected an integer TCP port (0-65535).`);
+  }
+  const parsed = Number(raw.trim());
+  if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
+    throw new CliConfigError(`Invalid ${source} value "${raw}": port must be between 0 and 65535.`);
+  }
+  return parsed;
+}
+
+export function resolveDbPath(rawPath: string, cwd: string = process.cwd()): string {
+  const trimmed = rawPath.trim();
+  if (trimmed.length === 0) {
+    throw new CliConfigError('Database path cannot be empty.');
+  }
+  if (trimmed === ':memory:') {
+    return ':memory:';
+  }
+  return path.resolve(cwd, trimmed);
+}
+
+export function parseCliArgs(
+  argv: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+  cwd: string = process.cwd(),
+): CliOptions {
+  let port = env.PORT !== undefined && env.PORT.trim() !== ''
+    ? parsePortValue(env.PORT, 'PORT')
+    : DEFAULT_PORT;
+
+  let rawDbPath = env.DB_PATH !== undefined && env.DB_PATH.trim() !== ''
+    ? env.DB_PATH
+    : DEFAULT_DB_PATH;
+
+  let dev = false;
+  let dbCheck = false;
+  let help = false;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === undefined) {
+      continue;
+    }
+
+    if (arg === '--help' || arg === '-h') {
+      help = true;
+      continue;
+    }
+    if (arg === '--dev') {
+      dev = true;
+      continue;
+    }
+    if (arg === '--db-check') {
+      dbCheck = true;
+      continue;
+    }
+    if (arg === '--port') {
+      const next = argv[i + 1];
+      if (next === undefined) {
+        throw new CliConfigError('Missing value after --port.');
+      }
+      port = parsePortValue(next, '--port');
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith('--port=')) {
+      port = parsePortValue(arg.slice('--port='.length), '--port');
+      continue;
+    }
+    if (arg === '--db') {
+      const next = argv[i + 1];
+      if (next === undefined) {
+        throw new CliConfigError('Missing value after --db.');
+      }
+      rawDbPath = next;
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith('--db=')) {
+      rawDbPath = arg.slice('--db='.length);
+      continue;
+    }
+
+    throw new CliConfigError(`Unknown argument: "${arg}". Run with --help to see supported options.`);
+  }
+
+  return {
+    port,
+    dbPath: resolveDbPath(rawDbPath, cwd),
+    dev,
+    dbCheck,
+    help,
+  };
+}
+
+export function formatCliHelp(): string {
+  return [
+    'Usage: node ./src/server/index.ts [options]',
+    '',
+    'Options:',
+    `  --port <number>   Loopback TCP port (default: PORT env or ${DEFAULT_PORT})`,
+    `  --db <path>       SQLite database path (default: DB_PATH env or ${DEFAULT_DB_PATH})`,
+    '  --dev             Mount Vite development middleware on loopback origin',
+    '  --db-check        Run PRAGMA integrity_check, print counts, and exit',
+    '  -h, --help        Show this help text',
+  ].join('\n');
+}

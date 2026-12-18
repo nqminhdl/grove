@@ -1,0 +1,65 @@
+{
+  "name": "local-mindmap-workspace",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Single-user local mindmap workspace powered by Plait, React, and Node.js SQLite",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "dev": "node --disable-warning=ExperimentalWarning ./src/server/index.ts --dev",
+    "build": "vite build",
+    "start": "node --disable-warning=ExperimentalWarning ./src/server/index.ts",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "node --disable-warning=ExperimentalWarning --test ./tests/unit ./tests/integration",
+    "test:e2e": "playwright test",
+    "check:licenses": "node ./scripts/checkLicenses.ts --check",
+    "db:check": "node --disable-warning=ExperimentalWarning ./src/server/index.ts --db-check"
+  },
+  "dependencies": {
+    "@fontsource/inter": "^5.3.2",
+    "@plait-board/markdown-to-drawnix": "^0.0.8",
+    "@plait-board/react-board": "0.4.0-2",
+    "@plait-board/react-text": "0.4.0-2",
+    "@plait/common": "^0.92.1",
+    "@plait/core": "^0.92.1",
+    "@plait/layouts": "^0.92.1",
+    "@plait/mind": "^0.92.1",
+    "@plait/text-plugins": "^0.92.1",
+    "dompurify": "^3.5.1",
+    "lucide-react": "^1.90.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "remark-parse": "^11.0.0",
+    "slate": "^0.116.0",
+    "slate-dom": "^0.116.0",
+    "slate-history": "^0.115.0",
+    "slate-react": "^0.116.0",
+    "unified": "^11.0.5",
+    "zod": "^4.6.7"
+  },
+  "overrides": {
+    "react": "$react",
+    "react-dom": "$react-dom"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.25.0",
+    "@lizenz/checker": "^0.0.2",
+    "@playwright/test": "^1.52.0",
+    "@types/dompurify": "^3.2.0",
+    "@types/jsdom": "^30.0.0",
+    "@types/node": "^22.18.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.4.0",
+    "eslint": "^9.25.0",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "jsdom": "^31.3.0",
+    "typescript": "^5.8.0",
+    "typescript-eslint": "^8.30.0",
+    "vite": "^6.2.0"
+  }
+}
