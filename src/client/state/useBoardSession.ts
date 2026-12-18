@@ -82,6 +82,7 @@ export function useBoardSession(tabSync: TabSyncClient) {
   const conflictRef = useRef<ConflictState | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveChainByBoardRef = useRef<Map<string, Promise<void>>>(new Map());
+  const latestSavedVersionRef = useRef<Map<string, number>>(new Map());
   const lastWriteCompletedAtRef = useRef(0);
   const loadEpochRef = useRef(0);
 
@@ -147,6 +148,10 @@ export function useBoardSession(tabSync: TabSyncClient) {
           thumbnailSvg,
         );
         lastWriteCompletedAtRef.current = Date.now();
+        latestSavedVersionRef.current.set(
+          updated.id,
+          Math.max(latestSavedVersionRef.current.get(updated.id) ?? 0, updated.version),
+        );
         setBoards((prev) =>
           prev
             .map((b) =>
@@ -193,7 +198,9 @@ export function useBoardSession(tabSync: TabSyncClient) {
         });
         setDeletedBoardRecovery(false);
         setStaleNotice(null);
-        setSaveStatus('saved');
+        if (activeBoardRef.current?.id !== updated.id || draftDocRef.current === doc) {
+          setSaveStatus('saved');
+        }
         tabSync.broadcast({ type: 'board_saved', boardId: updated.id, version: updated.version });
       } catch (err) {
         lastWriteCompletedAtRef.current = Date.now();
@@ -234,10 +241,11 @@ export function useBoardSession(tabSync: TabSyncClient) {
     (boardId: string, expectedVersion: number, doc: BoardDocument, title?: string): Promise<void> => {
       const prior = saveChainByBoardRef.current.get(boardId) ?? Promise.resolve();
       const next = prior.then(() => {
-        const latestVersion =
-          activeBoardRef.current?.id === boardId
-            ? Math.max(expectedVersion, activeBoardRef.current.version)
-            : expectedVersion;
+        const latestVersion = Math.max(
+          expectedVersion,
+          activeBoardRef.current?.id === boardId ? activeBoardRef.current.version : 0,
+          latestSavedVersionRef.current.get(boardId) ?? 0,
+        );
         return persistSnapshot(boardId, latestVersion, doc, title);
       });
       saveChainByBoardRef.current.set(boardId, next);
