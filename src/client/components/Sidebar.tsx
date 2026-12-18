@@ -1,5 +1,5 @@
 import { Check, Folder, FolderPlus, Pencil, Plus, Search, Tag, Trash2, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { sanitizeThumbnailSvg } from '../../shared/sanitize.ts';
 import type { BoardMetadata, FolderRecord, SearchResultItem } from '../../shared/schema.ts';
 
@@ -25,26 +25,17 @@ interface SidebarProps {
 }
 
 function SafeVectorThumbnail({ svgMarkup }: { svgMarkup: string | null }) {
-  const hostRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    const host = hostRef.current;
-    if (host === null) return;
-    host.replaceChildren();
-    const clean = sanitizeThumbnailSvg(svgMarkup);
-    if (clean === null) return;
-    const parsed = new DOMParser().parseFromString(clean, 'image/svg+xml');
-    const svgEl = parsed.documentElement;
-    if (svgEl !== null && svgEl.tagName.toLowerCase() === 'svg') {
-      host.appendChild(document.importNode(svgEl, true));
-    }
-  }, [svgMarkup]);
-
-  if (svgMarkup === null) {
+  const clean = sanitizeThumbnailSvg(svgMarkup);
+  if (clean === null) {
     return null;
   }
-
-  return <div ref={hostRef} className="board-thumb-preview" aria-hidden="true" />;
+  // Rendered via an isolated <img> so no markup is ever inserted into the app DOM.
+  const dataUri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(clean)}`;
+  return (
+    <div className="board-thumb-preview" aria-hidden="true">
+      <img className="board-thumb-img" src={dataUri} alt="" />
+    </div>
+  );
 }
 
 export function Sidebar({

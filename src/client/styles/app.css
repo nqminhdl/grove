@@ -763,7 +763,8 @@ textarea {
   padding: 2px;
 }
 
-.board-thumb-preview svg {
+.board-thumb-preview svg,
+.board-thumb-preview .board-thumb-img {
   width: 100%;
   height: 100%;
   display: block;
@@ -837,7 +838,7 @@ textarea {
 
 .template-card:hover {
   border-color: var(--border-strong);
-  background-color: var(--bg-hover);
+  background-color: var(--bg-surface-hover);
 }
 
 .template-card.selected {

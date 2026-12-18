@@ -1,5 +1,5 @@
 :root,
-:root[data-theme='light'] {
+[data-theme='light'] {
   color-scheme: light;
   --bg-app: #f6f7f9;
   --bg-surface: #ffffff;
@@ -37,7 +37,7 @@
   --node-rose-stroke: #f43f5e;
 }
 
-:root[data-theme='dark'] {
+[data-theme='dark'] {
   color-scheme: dark;
   --bg-app: #0f1116;
   --bg-surface: #171a21;
