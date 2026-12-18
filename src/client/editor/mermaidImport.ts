@@ -73,6 +73,7 @@ function parseNodeToken(
 ): ParsedFlowNode {
   const trimmed = rawToken.trim();
   const patterns: Array<{ re: RegExp; shape: string }> = [
+    { re: /^([A-Za-z0-9_.-]+)\[\[(.+)\]\]$/, shape: 'rectangle' },
     { re: /^([A-Za-z0-9_.-]+)\[\((.+)\)\]$/, shape: 'database' },
     { re: /^([A-Za-z0-9_.-]+)\(\((.+)\)\)$/, shape: 'ellipse' },
     { re: /^([A-Za-z0-9_.-]+)\(\[(.+)\]\)$/, shape: 'terminal' },
@@ -141,14 +142,14 @@ function parseMermaidMindmap(
     if (rawLine.trim().length === 0) continue;
     const indent = rawLine.search(/\S/);
     const token = rawLine.trim();
-    const cleanedMatch = /^(?:[A-Za-z0-9_.-]+)?(?:\(\((.+)\)\)|\((.+)\)|\[(.+)\]|\{\{(.+)\}\}|\{(.+)\}|(.+))$/.exec(token);
+    const cleanedMatch =
+      /^(?:[A-Za-z0-9_.-]+)?(?:\(\((.+)\)\)|\((.+)\)|\[(.+)\]|\{\{(.+)\}\}|\{(.+)\})$/.exec(token);
     const labelRaw =
       cleanedMatch?.[1] ??
       cleanedMatch?.[2] ??
       cleanedMatch?.[3] ??
       cleanedMatch?.[4] ??
       cleanedMatch?.[5] ??
-      cleanedMatch?.[6] ??
       token;
     const label = cleanLabelText(labelRaw, warnings, windowLike);
     count += 1;

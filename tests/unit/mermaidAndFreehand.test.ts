@@ -92,6 +92,15 @@ describe('Offline Mermaid-to-Flowchart and Mindmap importer', () => {
     assert.equal(parsed.success, true);
   });
 
+  it('keeps full multi-word plain mindmap labels and supports id-prefixed shapes', () => {
+    const mm = ['mindmap', '  root((Central))', '    Project Roadmap', '    id1[Backend API]'].join('\n');
+    const res = convertMermaidToPlaitElements(mm, { windowLike: testWindow });
+    const json = JSON.stringify(res.elements);
+    assert.ok(json.includes('Project Roadmap'));
+    assert.ok(json.includes('Backend API'));
+    assert.equal(json.includes('"text":"Roadmap"'), false);
+  });
+
   it('rejects empty or unsupported Mermaid diagram types', () => {
     assert.throws(() => convertMermaidToPlaitElements('   '), MermaidImportError);
     assert.throws(
