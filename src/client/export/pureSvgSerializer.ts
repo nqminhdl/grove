@@ -24,6 +24,7 @@ export interface PureSvgExportOptions {
   fontFaceCss?: string;
   measurer?: TextLineMeasurer;
   padding?: number;
+  resolvedImageDataUris?: ReadonlyMap<string, string>;
 }
 
 export interface PureSvgExportResult {
@@ -152,6 +153,7 @@ export const domTextLineMeasurer: TextLineMeasurer = {
         const fontSize = parseFloat(style?.fontSize ?? '14') || 14;
         const dx = (rect.left - foClientRect.left) * scaleX;
         const dy = (rect.top - foClientRect.top) * scaleX;
+        const rawColor = style?.color ?? '#181c24';
         runs.push({
           x: foX + dx,
           y: foY + dy + fontSize * 0.85,
@@ -159,8 +161,8 @@ export const domTextLineMeasurer: TextLineMeasurer = {
           fontSize,
           fontWeight: '400',
           fontStyle: 'normal',
-          fontFamily: "'Inter', sans-serif",
-          fill: '#181c24',
+          fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Inter', sans-serif",
+          fill: rawColor,
         });
       });
       return runs;
@@ -189,7 +191,7 @@ export const domTextLineMeasurer: TextLineMeasurer = {
         const rawColor = style?.color ?? '#181c24';
         const fontFamily = isCode
           ? "ui-monospace, SFMono-Regular, Menlo, monospace"
-          : "'Inter', sans-serif";
+          : "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Inter', sans-serif";
 
         // Split by visual line boxes using Range.getClientRects across characters.
         let lineStart = 0;
@@ -306,6 +308,48 @@ function escapeXmlText(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+const SAFE_RASTER_DATA_URI_RE = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i;
+
+function resolveInlineSvgImageDataUri(
+  rawSrc: string,
+  resolvedMap: ReadonlyMap<string, string>,
+): string | null {
+  const trimmed = rawSrc.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  if (SAFE_RASTER_DATA_URI_RE.test(trimmed)) {
+    return trimmed;
+  }
+  if (trimmed.toLowerCase().startsWith('data:image/svg')) {
+    return null;
+  }
+  const directMatch = resolvedMap.get(trimmed);
+  if (directMatch !== undefined && SAFE_RASTER_DATA_URI_RE.test(directMatch)) {
+    return directMatch;
+  }
+  try {
+    const parsed = new URL(trimmed, 'http://127.0.0.1');
+    if (
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') &&
+      parsed.pathname.startsWith('/api/assets/')
+    ) {
+      const pathMatch = resolvedMap.get(parsed.pathname);
+      if (pathMatch !== undefined && SAFE_RASTER_DATA_URI_RE.test(pathMatch)) {
+        return pathMatch;
+      }
+      const assetId = parsed.pathname.slice('/api/assets/'.length);
+      const idMatch = resolvedMap.get(assetId);
+      if (idMatch !== undefined && SAFE_RASTER_DATA_URI_RE.test(idMatch)) {
+        return idMatch;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 /**
  * Serializes a rendered Plait board `<svg>` into an origin-clean, `<foreignObject>`-free pure SVG
  * with resolved Light/Dark hex colors, embedded `@font-face` CSS, and `<text>`/`<tspan>` runs.
@@ -320,6 +364,7 @@ export function serializeMindmapToPureSvg(
     fontFaceCss = '',
     measurer = domTextLineMeasurer,
     padding = 28,
+    resolvedImageDataUris = new Map<string, string>(),
   } = options;
 
   const doc = liveSvg.ownerDocument;
@@ -370,7 +415,7 @@ export function serializeMindmapToPureSvg(
     }
   }
 
-  // Replace every <foreignObject> with pure SVG <g><text><tspan> elements.
+  // Replace every <foreignObject> with pure SVG <image> and/or <g><text><tspan> elements.
   for (let i = 0; i < clonedForeignObjects.length; i += 1) {
     const clonedFo = clonedForeignObjects[i];
     const liveFo = liveForeignObjects[i];
@@ -378,9 +423,40 @@ export function serializeMindmapToPureSvg(
       continue;
     }
 
+    const imgEls = Array.from(liveFo.querySelectorAll('img'));
     const runs = measurer.measureForeignObject(liveFo);
     const replacementGroup = doc.createElementNS(SVG_NS, 'g');
-    replacementGroup.setAttribute('class', 'pure-svg-text-group');
+    const foX = Number(liveFo.getAttribute('x') ?? clonedFo.getAttribute('x') ?? '0') || 0;
+    const foY = Number(liveFo.getAttribute('y') ?? clonedFo.getAttribute('y') ?? '0') || 0;
+    const foWidth = Number(liveFo.getAttribute('width') ?? clonedFo.getAttribute('width') ?? '0') || 0;
+    const foHeight =
+      Number(liveFo.getAttribute('height') ?? clonedFo.getAttribute('height') ?? '0') || 0;
+
+    let appendedImages = 0;
+    for (const imgEl of imgEls) {
+      const rawSrc = imgEl.getAttribute('src') ?? '';
+      const resolvedDataUri = resolveInlineSvgImageDataUri(rawSrc, resolvedImageDataUris);
+      if (resolvedDataUri === null) {
+        warnings.push('Skipped unbundled or unsafe image while exporting pure SVG.');
+        continue;
+      }
+      if (foWidth > 0 && foHeight > 0) {
+        const svgImage = doc.createElementNS(SVG_NS, 'image');
+        svgImage.setAttribute('x', String(Math.round(foX * 100) / 100));
+        svgImage.setAttribute('y', String(Math.round(foY * 100) / 100));
+        svgImage.setAttribute('width', String(Math.round(foWidth * 100) / 100));
+        svgImage.setAttribute('height', String(Math.round(foHeight * 100) / 100));
+        svgImage.setAttribute('href', resolvedDataUri);
+        svgImage.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+        replacementGroup.appendChild(svgImage);
+        appendedImages += 1;
+      }
+    }
+
+    replacementGroup.setAttribute(
+      'class',
+      appendedImages > 0 && runs.length === 0 ? 'pure-svg-image-group' : 'pure-svg-text-group',
+    );
 
     // Group contiguous runs by baseline `y` into <text> lines with <tspan> styling segments.
     const lines = new Map<number, MeasuredTextRun[]>();

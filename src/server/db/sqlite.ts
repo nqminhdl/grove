@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { APP_SCHEMA_VERSION } from '../../shared/limits.ts';
+import { BoardDocumentSchema, extractDocumentSearchText } from '../../shared/schema.ts';
 
 type SqliteModule = typeof import('node:sqlite');
 
@@ -23,6 +24,8 @@ export interface DbCheckReport {
   userVersion: number;
   boardCount: number;
   settingCount: number;
+  assetCount: number;
+  folderCount: number;
   pragmas: SqlitePragmaState;
 }
 
@@ -71,30 +74,10 @@ function readSinglePragmaValue(db: DatabaseSync, pragmaName: string): string | n
   throw new Error(`PRAGMA ${pragmaName} returned unexpected type ${typeof val}.`);
 }
 
-function initializeSchemaV1(db: DatabaseSync): void {
+function runImmediate(db: DatabaseSync, fn: () => void): void {
   db.exec('BEGIN IMMEDIATE;');
   try {
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS boards (
-        id TEXT PRIMARY KEY,
-        title TEXT NOT NULL,
-        schema_version INTEGER NOT NULL DEFAULT 1,
-        version INTEGER NOT NULL DEFAULT 1,
-        data_json TEXT NOT NULL,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
-      ) STRICT;
-
-      CREATE INDEX IF NOT EXISTS idx_boards_updated_at
-        ON boards (updated_at DESC);
-
-      CREATE TABLE IF NOT EXISTS settings (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL
-      ) STRICT;
-
-      PRAGMA user_version = ${APP_SCHEMA_VERSION};
-    `);
+    fn();
     db.exec('COMMIT;');
   } catch (error) {
     try {
@@ -106,23 +89,182 @@ function initializeSchemaV1(db: DatabaseSync): void {
   }
 }
 
+function initializeSchemaV2(db: DatabaseSync): void {
+  runImmediate(db, () => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS folders (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS boards (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        schema_version INTEGER NOT NULL DEFAULT 2,
+        version INTEGER NOT NULL DEFAULT 1,
+        folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        thumbnail_svg TEXT,
+        data_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_boards_updated_at
+        ON boards (updated_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_boards_folder_id
+        ON boards (folder_id);
+
+      CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS assets (
+        id TEXT PRIMARY KEY,
+        mime_type TEXT NOT NULL,
+        byte_size INTEGER NOT NULL,
+        data BLOB NOT NULL,
+        created_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS board_assets (
+        board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+        asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+        unreferenced_since INTEGER,
+        PRIMARY KEY (board_id, asset_id)
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_board_assets_asset_id
+        ON board_assets (asset_id);
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS boards_fts USING fts5(
+        board_id UNINDEXED,
+        title,
+        tags_text,
+        content_text
+      );
+
+      PRAGMA user_version = ${APP_SCHEMA_VERSION};
+    `);
+  });
+}
+
+async function migrateV1ToV2(
+  db: DatabaseSync,
+  sqlite: SqliteModule,
+  dbPath: string,
+): Promise<void> {
+  if (dbPath !== ':memory:' && fs.existsSync(dbPath)) {
+    const backupsDir = path.join(path.dirname(dbPath), 'backups');
+    fs.mkdirSync(backupsDir, { recursive: true });
+    const backupFile = path.join(backupsDir, `pre-v2-${Date.now()}.db`);
+    await sqlite.backup(db, backupFile);
+  }
+
+  runImmediate(db, () => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS folders (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS assets (
+        id TEXT PRIMARY KEY,
+        mime_type TEXT NOT NULL,
+        byte_size INTEGER NOT NULL,
+        data BLOB NOT NULL,
+        created_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS board_assets (
+        board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+        asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+        unreferenced_since INTEGER,
+        PRIMARY KEY (board_id, asset_id)
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_board_assets_asset_id
+        ON board_assets (asset_id);
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS boards_fts USING fts5(
+        board_id UNINDEXED,
+        title,
+        tags_text,
+        content_text
+      );
+    `);
+
+    const cols = db.prepare('PRAGMA table_info(boards);').all() as Array<{ name: string }>;
+    const existingCols = new Set(cols.map((c) => c.name));
+    if (!existingCols.has('folder_id')) {
+      db.exec('ALTER TABLE boards ADD COLUMN folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL;');
+    }
+    if (!existingCols.has('tags_json')) {
+      db.exec("ALTER TABLE boards ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]';");
+    }
+    if (!existingCols.has('thumbnail_svg')) {
+      db.exec('ALTER TABLE boards ADD COLUMN thumbnail_svg TEXT;');
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS idx_boards_folder_id ON boards (folder_id);');
+
+    const rows = db
+      .prepare('SELECT id, title, tags_json, data_json FROM boards;')
+      .all() as Array<{ id: string; title: string; tags_json: string; data_json: string }>;
+    db.exec('DELETE FROM boards_fts;');
+    const insertFts = db.prepare(
+      'INSERT INTO boards_fts (board_id, title, tags_text, content_text) VALUES (?, ?, ?, ?);',
+    );
+    for (const row of rows) {
+      let contentText = '';
+      try {
+        const parsed = BoardDocumentSchema.safeParse(JSON.parse(row.data_json));
+        if (parsed.success) {
+          contentText = extractDocumentSearchText(parsed.data);
+        }
+      } catch {
+        contentText = '';
+      }
+      let tagsText = '';
+      try {
+        const tagsArr = JSON.parse(row.tags_json) as unknown;
+        if (Array.isArray(tagsArr)) {
+          tagsText = tagsArr.filter((t): t is string => typeof t === 'string').join(' ');
+        }
+      } catch {
+        tagsText = '';
+      }
+      insertFts.run(row.id, row.title, tagsText, contentText);
+    }
+
+    db.exec(`PRAGMA user_version = ${APP_SCHEMA_VERSION};`);
+  });
+}
+
 function ensureRequiredTablesExist(db: DatabaseSync): void {
+  const required = ['boards', 'settings', 'folders', 'assets', 'board_assets', 'boards_fts'];
   const rows = db
     .prepare(
-      `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('boards', 'settings');`,
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${required.map(() => '?').join(', ')});`,
     )
-    .all() as Array<{ name: string }>;
+    .all(...required) as Array<{ name: string }>;
   const names = new Set(rows.map((r) => r.name));
-  if (!names.has('boards') || !names.has('settings')) {
+  const missing = required.filter((name) => !names.has(name));
+  if (missing.length > 0) {
     throw new Error(
-      'Database has user_version = 1 but required tables ("boards", "settings") are missing.',
+      `Database has user_version = ${APP_SCHEMA_VERSION} but required tables (${missing.join(', ')}) are missing.`,
     );
   }
 }
 
 /**
  * Dynamically imports `node:sqlite`, enforces WAL/concurrency pragmas, validates `PRAGMA user_version`,
- * and initializes the two STRICT tables (`boards`, `settings`) when `user_version === 0`.
+ * migrates v1 schemas safely (with pre-upgrade backup snapshots), and exposes repository helpers.
  */
 export async function openMindmapDatabase(dbPath: string): Promise<SqliteDatabaseHandle> {
   if (dbPath !== ':memory:') {
@@ -189,7 +331,9 @@ export async function openMindmapDatabase(dbPath: string): Promise<SqliteDatabas
     }
 
     if (userVersion === 0) {
-      initializeSchemaV1(db);
+      initializeSchemaV2(db);
+    } else if (userVersion === 1) {
+      await migrateV1ToV2(db, sqlite, dbPath);
     } else {
       ensureRequiredTablesExist(db);
     }
@@ -207,12 +351,20 @@ export async function openMindmapDatabase(dbPath: string): Promise<SqliteDatabas
       const settingsCountRow = db.prepare('SELECT COUNT(*) AS count FROM settings;').get() as
         | { count: number | bigint }
         | undefined;
+      const assetsCountRow = db.prepare('SELECT COUNT(*) AS count FROM assets;').get() as
+        | { count: number | bigint }
+        | undefined;
+      const foldersCountRow = db.prepare('SELECT COUNT(*) AS count FROM folders;').get() as
+        | { count: number | bigint }
+        | undefined;
 
       return {
         integrityCheck,
         userVersion: getUserVersion(),
         boardCount: Number(boardsCountRow?.count ?? 0),
         settingCount: Number(settingsCountRow?.count ?? 0),
+        assetCount: Number(assetsCountRow?.count ?? 0),
+        folderCount: Number(foldersCountRow?.count ?? 0),
         pragmas,
       };
     };

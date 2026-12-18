@@ -2,14 +2,21 @@ import { AlertTriangle, RefreshCw, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MindElement } from '../shared/schema.ts';
 import { BackupModal } from './components/BackupModal.tsx';
+import { DrawFormatPopover } from './components/DrawFormatPopover.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { ExportModal, type ExportPreviewResult } from './components/ExportModal.tsx';
 import { MarkdownImportModal } from './components/MarkdownImportModal.tsx';
+import { MermaidImportModal } from './components/MermaidImportModal.tsx';
 import { NodeFormatPopover } from './components/NodeFormatPopover.tsx';
 import { ShortcutModal } from './components/ShortcutModal.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
 import { Toolbar } from './components/Toolbar.tsx';
-import { MindmapCanvas, type MindmapEditorController } from './editor/MindmapCanvas.tsx';
+import {
+  MindmapCanvas,
+  type MindmapEditorController,
+  type WorkspaceSelectionState,
+  type WorkspaceToolPointer,
+} from './editor/MindmapCanvas.tsx';
 import { renderBoardToPureSvg } from './export/offscreenRender.tsx';
 import { exportPureSvgToPrintPdf } from './export/printPdfExport.ts';
 import { exportPureSvgToRaster } from './export/rasterExport.ts';
@@ -43,16 +50,20 @@ function getNodeLabel(node: MindElement | null): string | null {
   return text || 'Selected Node';
 }
 
+const EMPTY_SELECTION: WorkspaceSelectionState = { mindNode: null, drawElement: null };
+
 export function App() {
   const tabSync = useMemo(() => createTabCoordinator(), []);
   const { preference: themePreference, resolvedTheme, updateThemePreference, refreshThemeFromServer } =
     useThemePreference(tabSync);
   const session = useBoardSession(tabSync);
 
-  const [selectedNode, setSelectedNode] = useState<MindElement | null>(null);
+  const [selection, setSelection] = useState<WorkspaceSelectionState>(EMPTY_SELECTION);
+  const [activeTool, setActiveTool] = useState<WorkspaceToolPointer>('selection');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [reloadEpoch, setReloadEpoch] = useState(0);
   const [showMarkdownModal, setShowMarkdownModal] = useState(false);
+  const [showMermaidModal, setShowMermaidModal] = useState(false);
   const [showBackupModal, setShowBackupModal] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
   const [showShortcutModal, setShowShortcutModal] = useState(false);
@@ -77,6 +88,11 @@ export function App() {
         void session.refreshBoardList();
         return;
       }
+      if (event.type === 'folder_list_changed') {
+        void session.refreshFolderList();
+        void session.refreshBoardList();
+        return;
+      }
       if (event.type === 'theme_changed') {
         void refreshThemeFromServer();
         return;
@@ -98,7 +114,8 @@ export function App() {
 
   const handleSelectBoard = useCallback(
     (boardId: string): void => {
-      setSelectedNode(null);
+      setSelection(EMPTY_SELECTION);
+      setActiveTool('selection');
       void session.selectBoard(boardId);
     },
     [session],
@@ -106,7 +123,8 @@ export function App() {
 
   const handleReloadLatest = useCallback(async (): Promise<void> => {
     await session.reloadLatest();
-    setSelectedNode(null);
+    setSelection(EMPTY_SELECTION);
+    setActiveTool('selection');
     setReloadEpoch((prev) => prev + 1);
   }, [session]);
 
@@ -117,7 +135,7 @@ export function App() {
         session.draftDocRef.current ??
         session.activeBoard?.document;
       if (snapshot === undefined) {
-        throw new Error('No active mindmap board to export.');
+        throw new Error('No active board to export.');
       }
       return renderBoardToPureSvg({
         liveHostSvg: controllerRef.current?.getBoardHostSvg() ?? null,
@@ -199,7 +217,7 @@ export function App() {
     <div className="app-shell">
       <header className="app-header">
         <div className="app-header-left">
-          <div className="app-brand">Local Mindmap</div>
+          <div className="app-brand">Local Workspace</div>
           {session.activeBoard !== null && (
             <span className="board-title-badge" title={session.activeBoard.title}>
               {session.activeBoard.title}
@@ -216,14 +234,18 @@ export function App() {
 
         <Toolbar
           themePreference={themePreference}
+          activeTool={activeTool}
           hasActiveBoard={session.activeBoard !== null}
           onUndo={() => controllerRef.current?.undo()}
           onRedo={() => controllerRef.current?.redo()}
           onZoomIn={() => controllerRef.current?.zoomIn()}
           onZoomOut={() => controllerRef.current?.zoomOut()}
           onFitView={() => controllerRef.current?.fitView()}
+          onSelectTool={(ptr) => controllerRef.current?.setToolPointer(ptr)}
+          onUploadCanvasImage={(file) => void controllerRef.current?.insertCanvasImage(file)}
           onSelectTheme={(next) => void updateThemePreference(next)}
           onOpenMarkdownImport={() => setShowMarkdownModal(true)}
+          onOpenMermaidImport={() => setShowMermaidModal(true)}
           onOpenBackup={() => setShowBackupModal(true)}
           onOpenExport={() => setShowExportModal(true)}
           onOpenShortcuts={() => setShowShortcutModal(true)}
@@ -286,7 +308,34 @@ export function App() {
         </div>
       )}
 
-      {session.staleNotice !== null && session.conflict === null && (
+      {session.deletedBoardRecovery && session.conflict === null && (
+        <div className="alert-banner error" role="alert" data-testid="deleted-board-banner">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <AlertTriangle size={16} />
+            This board was deleted on the server (`404`). Recover your unsaved edits:
+          </span>
+          <div className="alert-banner-actions">
+            <button
+              type="button"
+              className="text-btn primary"
+              onClick={() => void session.saveDraftAsNewBoard()}
+              data-testid="deleted-save-new-btn"
+            >
+              Save as New Board
+            </button>
+            <button
+              type="button"
+              className="text-btn"
+              onClick={() => session.downloadEmergencyJson()}
+              data-testid="deleted-download-json-btn"
+            >
+              Download .json
+            </button>
+          </div>
+        </div>
+      )}
+
+      {session.staleNotice !== null && session.conflict === null && !session.deletedBoardRecovery && (
         <div className="alert-banner" role="status" data-testid="stale-tab-banner">
           <span>{session.staleNotice}</span>
           <div className="alert-banner-actions">
@@ -313,17 +362,24 @@ export function App() {
       <div className="app-body">
         <Sidebar
           boards={session.boards}
+          folders={session.folders}
           activeBoardId={session.activeBoard?.id ?? null}
           onSelectBoard={handleSelectBoard}
-          onCreateBoard={async (title) => {
-            await session.createBoard(title);
-            setSelectedNode(null);
+          onCreateBoard={async (title, folderId) => {
+            await session.createBoard(title, undefined, { folderId });
+            setSelection(EMPTY_SELECTION);
+            setActiveTool('selection');
           }}
           onRenameBoard={session.renameBoard}
+          onUpdateBoardMeta={session.updateBoardMeta}
           onDeleteBoard={async (id) => {
             await session.deleteBoard(id);
-            setSelectedNode(null);
+            setSelection(EMPTY_SELECTION);
+            setActiveTool('selection');
           }}
+          onCreateFolder={session.createFolder}
+          onDeleteFolder={session.deleteFolder}
+          onSearchBoards={session.searchBoards}
         />
 
         <main className="canvas-workspace">
@@ -345,7 +401,8 @@ export function App() {
                 boardRecord={session.activeBoard}
                 resolvedTheme={resolvedTheme}
                 onDocumentChange={session.markDocumentEdited}
-                onSelectionChange={setSelectedNode}
+                onSelectionChange={setSelection}
+                onPointerChange={setActiveTool}
                 onWarning={showWarningToast}
                 onControllerReady={(ctrl) => {
                   controllerRef.current = ctrl;
@@ -354,9 +411,9 @@ export function App() {
             </ErrorBoundary>
           )}
 
-          {selectedNode !== null && (
+          {selection.mindNode !== null && (
             <NodeFormatPopover
-              selectedNode={selectedNode}
+              selectedNode={selection.mindNode}
               onSetLayout={(layout) => controllerRef.current?.setLayout(layout)}
               onToggleEmoji={(emoji) => controllerRef.current?.toggleEmoji(emoji)}
               onSetNodeColor={(preset) => controllerRef.current?.setNodeColor(preset)}
@@ -366,6 +423,15 @@ export function App() {
                   error: 'Canvas not ready.',
                 }
               }
+              onAttachNodeImage={(file) => void controllerRef.current?.setNodeImage(file)}
+              onRemoveNodeImage={() => controllerRef.current?.removeNodeImage()}
+            />
+          )}
+
+          {selection.mindNode === null && selection.drawElement !== null && (
+            <DrawFormatPopover
+              selectedElement={selection.drawElement}
+              onUpdateStyle={(opts) => controllerRef.current?.setDrawStyle(opts)}
             />
           )}
 
@@ -388,15 +454,29 @@ export function App() {
       <MarkdownImportModal
         open={showMarkdownModal}
         existingDoc={currentDocSnapshot}
-        selectedNodeId={selectedNode?.id ?? null}
-        selectedNodeTitle={getNodeLabel(selectedNode)}
+        selectedNodeId={selection.mindNode?.id ?? null}
+        selectedNodeTitle={getNodeLabel(selection.mindNode)}
         onClose={() => setShowMarkdownModal(false)}
         onCreateNewBoard={async (title, doc) => {
           await session.createBoard(title, doc);
-          setSelectedNode(null);
+          setSelection(EMPTY_SELECTION);
         }}
         onInsertSubtree={(nodes, targetId) => {
           controllerRef.current?.insertChildSubtree(nodes, targetId);
+        }}
+        onShowWarningToast={showWarningToast}
+      />
+
+      <MermaidImportModal
+        open={showMermaidModal}
+        hasActiveBoard={session.activeBoard !== null}
+        onClose={() => setShowMermaidModal(false)}
+        onCreateNewBoard={async (title, doc) => {
+          await session.createBoard(title, doc);
+          setSelection(EMPTY_SELECTION);
+        }}
+        onInsertDiagram={(elements) => {
+          controllerRef.current?.insertDiagramElements(elements);
         }}
         onShowWarningToast={showWarningToast}
       />
@@ -407,10 +487,10 @@ export function App() {
         activeBoardTitle={session.activeBoard?.title ?? null}
         onClose={() => setShowBackupModal(false)}
         onBackupImported={async (firstImportedId) => {
-          await session.refreshBoardList();
+          await Promise.all([session.refreshFolderList(), session.refreshBoardList()]);
           if (firstImportedId !== undefined) {
             await session.selectBoard(firstImportedId);
-            setSelectedNode(null);
+            setSelection(EMPTY_SELECTION);
           }
         }}
       />

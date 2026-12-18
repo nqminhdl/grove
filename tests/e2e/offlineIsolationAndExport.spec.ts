@@ -41,6 +41,55 @@ function attachOfflineAndSecurityGuards(page: Page): {
   return { outboundRequests, cspViolations, pageErrors };
 }
 
+async function installBrowserDownloadAndPrintStubs(
+  page: Page,
+  usePickerStub: boolean,
+): Promise<void> {
+  await page.addInitScript((enablePickerStub: boolean) => {
+    if (enablePickerStub) {
+      (window as unknown as { __savedFiles?: Array<{ name: string; bytes: number[] }> }).__savedFiles =
+        [];
+      (window as unknown as { showSaveFilePicker?: unknown }).showSaveFilePicker = async (opts: {
+        suggestedName?: string;
+      }) => {
+        const chunks: Uint8Array[] = [];
+        return {
+          createWritable: async () => ({
+            write: async (blob: Blob) => {
+              const buf = new Uint8Array(await blob.arrayBuffer());
+              chunks.push(buf);
+            },
+            close: async () => {
+              const merged = new Uint8Array(chunks.reduce((sum, c) => sum + c.byteLength, 0));
+              let offset = 0;
+              for (const c of chunks) {
+                merged.set(c, offset);
+                offset += c.byteLength;
+              }
+              (
+                window as unknown as { __savedFiles: Array<{ name: string; bytes: number[] }> }
+              ).__savedFiles.push({
+                name: opts?.suggestedName ?? 'export',
+                bytes: Array.from(merged),
+              });
+            },
+          }),
+        };
+      };
+    }
+
+    (window as unknown as { __printCount?: number }).__printCount = 0;
+    window.print = () => {
+      (window as unknown as { __printCount: number }).__printCount += 1;
+    };
+  }, usePickerStub);
+}
+
+const VALID_E2E_PNG_BYTES = Buffer.from(
+  '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c4944415408d763f8ffff3f0005fe02fea73581840000000049454e44ae426082',
+  'hex',
+);
+
 test.describe('Local Mindmap Workspace E2E', () => {
   test('enforces zero outbound traffic, supports editing/themes/markdown/backups/conflict, and exports PNG/JPEG/PDF', async ({
     page,
@@ -51,51 +100,18 @@ test.describe('Local Mindmap Workspace E2E', () => {
 
     // Install showSaveFilePicker capture on Chromium (let WebKit exercise <a download> fallback)
     // and stub window.print across both engines.
-    await page.addInitScript((usePickerStub: boolean) => {
-      if (usePickerStub) {
-        (window as unknown as { __savedFiles?: Array<{ name: string; bytes: number[] }> }).__savedFiles =
-          [];
-        (window as unknown as { showSaveFilePicker?: unknown }).showSaveFilePicker = async (opts: {
-          suggestedName?: string;
-        }) => {
-          const chunks: Uint8Array[] = [];
-          return {
-            createWritable: async () => ({
-              write: async (blob: Blob) => {
-                const buf = new Uint8Array(await blob.arrayBuffer());
-                chunks.push(buf);
-              },
-              close: async () => {
-                const merged = new Uint8Array(chunks.reduce((sum, c) => sum + c.byteLength, 0));
-                let offset = 0;
-                for (const c of chunks) {
-                  merged.set(c, offset);
-                  offset += c.byteLength;
-                }
-                (
-                  window as unknown as { __savedFiles: Array<{ name: string; bytes: number[] }> }
-                ).__savedFiles.push({
-                  name: opts?.suggestedName ?? 'export',
-                  bytes: Array.from(merged),
-                });
-              },
-            }),
-          };
-        };
-      }
-
-      (window as unknown as { __printCount?: number }).__printCount = 0;
-      window.print = () => {
-        (window as unknown as { __printCount: number }).__printCount += 1;
-      };
-    }, browserName === 'chromium');
+    await installBrowserDownloadAndPrintStubs(page, browserName === 'chromium');
 
     await page.goto('/');
     await expect(page.getByTestId('save-status-pill')).toHaveText('Saved', { timeout: 10_000 });
     await expect(page.locator('.board-host-svg')).toBeVisible();
+    const initialBoardId = new URL(page.url()).searchParams.get('board');
 
     // Create a fresh isolated board for this test run.
     await page.getByTestId('new-board-btn').click();
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('board'), { timeout: 10_000 })
+      .not.toBe(initialBoardId);
     await expect(page.getByTestId('save-status-pill')).toHaveText('Saved');
     const createdUrl = new URL(page.url());
     const boardId = createdUrl.searchParams.get('board');
@@ -144,6 +160,9 @@ test.describe('Local Mindmap Workspace E2E', () => {
     await expect(page.getByTestId('node-format-popover')).toBeVisible();
     await assertReadableUnclippedNodes('rgb(238, 241, 247)', 'rgb(238, 241, 247)');
     await expect(page.getByTestId('save-status-pill')).toHaveText('Saved', { timeout: 10_000 });
+
+    await page.getByTestId('theme-btn-system').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', /^(light|dark)$/);
 
     await page.getByTestId('theme-btn-light').click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
@@ -318,6 +337,189 @@ test.describe('Local Mindmap Workspace E2E', () => {
     await page2.getByTestId('conflict-copy-btn').click();
     await expect(page2.getByTestId('conflict-banner')).toHaveCount(0);
     await page2.close();
+
+    // Assert zero outbound network calls, zero CSP violations, zero SecurityErrors.
+    const collectedCsp = await page.evaluate(
+      () => (window as unknown as { __cspViolations?: string[] }).__cspViolations ?? [],
+    );
+    expect(guards.outboundRequests).toEqual([]);
+    expect(guards.pageErrors).toEqual([]);
+    expect(collectedCsp).toEqual([]);
+  });
+
+  test('supports v2 whiteboard draw/freehand tools, SQLite binary assets + pure-SVG export, Mermaid import, folders/FTS5 search, and deleted-board recovery', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    const guards = attachOfflineAndSecurityGuards(page);
+    await installBrowserDownloadAndPrintStubs(page, browserName === 'chromium');
+
+    await page.goto('/');
+    await expect(page.getByTestId('save-status-pill')).toHaveText('Saved', { timeout: 10_000 });
+    const initialBoardId = new URL(page.url()).searchParams.get('board');
+    await page.getByTestId('new-board-btn').click();
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('board'), { timeout: 10_000 })
+      .not.toBe(initialBoardId);
+    await expect(page.getByTestId('save-status-pill')).toHaveText('Saved');
+
+    const createdUrl = new URL(page.url());
+    const boardId = createdUrl.searchParams.get('board');
+    expect(boardId).toBeTruthy();
+
+    // Folders, duplicate-name error UI handling, tags, and FTS5 search
+    const folderName = `Arch-${browserName}-${Date.now()}`;
+    await page.getByTestId('new-folder-btn').click();
+    await page.getByTestId('new-folder-input').fill(folderName);
+    await page.getByTestId('new-folder-submit').click();
+    await expect(page.getByTestId(`folder-filter-${folderName}`)).toBeVisible();
+
+    // Verify duplicate folder name renders sidebar-error inline cleanly (no unhandled rejection)
+    await page.getByTestId('new-folder-btn').click();
+    await page.getByTestId('new-folder-input').fill(folderName);
+    await page.getByTestId('new-folder-submit').click();
+    await expect(page.getByTestId('sidebar-error')).toContainText('already exists');
+    await page.keyboard.press('Escape');
+
+    const boardCard = page.getByTestId(`board-item-${boardId}`);
+    await boardCard.locator('button[title="Folder & tags"]').click();
+    await boardCard.locator('select[aria-label="Board folder"]').selectOption({ label: folderName });
+    await page.getByTestId(`board-tags-input-${boardId}`).fill('sqlite, diagram');
+    await boardCard.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(boardCard).toContainText('#diagram');
+
+    await page.getByTestId('sidebar-search-input').fill('diagram');
+    await expect(boardCard).toBeVisible();
+    await page.getByTestId('sidebar-search-input').fill('');
+    await page.getByTestId(`folder-filter-${folderName}`).click();
+    await expect(boardCard).toBeVisible();
+    await page.getByRole('button', { name: 'All' }).click();
+
+    // Draw rectangle geometry + style via DrawFormatPopover inside the visible viewport
+    const workspacePane = page.locator('.canvas-workspace');
+    const viewportBox = await workspacePane.boundingBox();
+    expect(viewportBox).toBeTruthy();
+
+    await page.getByTestId('tool-rectangle').click();
+    const rectStartX = viewportBox!.x + viewportBox!.width - 210;
+    const rectStartY = viewportBox!.y + viewportBox!.height - 150;
+    await page.mouse.move(rectStartX, rectStartY);
+    await page.mouse.down();
+    await page.mouse.move(rectStartX + 130, rectStartY + 80, { steps: 6 });
+    await page.mouse.up();
+
+    await expect(page.getByTestId('draw-format-popover')).toBeVisible({ timeout: 5_000 });
+    await page.getByRole('button', { name: 'Shape color green' }).click();
+    await expect(page.getByTestId('save-status-pill')).toHaveText('Saved', { timeout: 10_000 });
+
+    // Freehand pen stroke
+    await page.getByTestId('tool-freehand').click();
+    const drawStartX = viewportBox!.x + 60;
+    const drawStartY = viewportBox!.y + viewportBox!.height - 110;
+    await page.mouse.move(drawStartX, drawStartY);
+    await page.mouse.down();
+    await page.mouse.move(drawStartX + 45, drawStartY + 25, { steps: 4 });
+    await page.mouse.move(drawStartX + 110, drawStartY - 15, { steps: 4 });
+    await page.mouse.up();
+    await expect(page.locator('.board-host-svg .freehand-stroke-group')).toHaveCount(1);
+    await expect(page.getByTestId('save-status-pill')).toHaveText('Saved', { timeout: 10_000 });
+
+    // Block unsafe SVG upload & upload valid PNG to /api/assets
+    await page.getByTestId('canvas-image-file-input').setInputFiles({
+      name: 'blocked.svg',
+      mimeType: 'image/svg+xml',
+      buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script /></svg>'),
+    });
+    await expect(page.getByTestId('warning-toast')).toContainText('SVG');
+
+    await page.getByTestId('canvas-image-file-input').setInputFiles({
+      name: 'diagram.png',
+      mimeType: 'image/png',
+      buffer: VALID_E2E_PNG_BYTES,
+    });
+    await expect(page.locator('.board-host-svg img.workspace-rendered-image[src^="/api/assets/"]')).toHaveCount(1);
+    await expect(page.getByTestId('save-status-pill')).toHaveText('Saved', { timeout: 10_000 });
+
+    // Verify Pure-SVG image inlining & Dark-theme PNG export with uploaded asset
+    await page.getByTestId('open-export-btn').click();
+    await page.getByTestId('export-raster-theme').selectOption('dark');
+    await expect(page.getByTestId('export-svg-preview').locator('svg')).toBeVisible();
+    expect(await page.getByTestId('export-svg-preview').locator('foreignObject').count()).toBe(0);
+    expect(await page.getByTestId('export-svg-preview').locator('image').count()).toBeGreaterThanOrEqual(1);
+
+    let exportedPngBytes: number[] = [];
+    if (browserName === 'chromium') {
+      await page.getByTestId('export-format-png').click();
+      await page.getByTestId('export-submit-btn').click();
+      await expect(page.getByTestId('export-submit-btn')).toHaveCount(0);
+      const savedFiles = await page.evaluate(
+        () =>
+          (window as unknown as { __savedFiles: Array<{ name: string; bytes: number[] }> })
+            .__savedFiles,
+      );
+      const lastPng = [...savedFiles].reverse().find((f) => f.name.endsWith('.png'));
+      expect(lastPng).toBeDefined();
+      exportedPngBytes = lastPng!.bytes;
+    } else {
+      await page.getByTestId('export-format-png').click();
+      const pngDlPromise = page.waitForEvent('download');
+      await page.getByTestId('export-submit-btn').click();
+      const pngDl = await pngDlPromise;
+      const pngFile = await pngDl.path();
+      expect(pngFile).toBeTruthy();
+      exportedPngBytes = Array.from(fs.readFileSync(pngFile!));
+    }
+    expect(exportedPngBytes.slice(0, 4)).toEqual([0x89, 0x50, 0x4e, 0x47]);
+
+    // Offline Mermaid flowchart import into active canvas
+    await page.getByTestId('open-mermaid-import-btn').click();
+    await page.getByTestId('mmd-mode-canvas').click();
+    await page
+      .getByTestId('mermaid-import-textarea')
+      .fill(
+        [
+          'flowchart LR',
+          '  Start([Ingest]) --> Check{Valid?}',
+          '  Check -->|Yes| Save[(SQLite)]',
+          '  click Save "https://evil.example/steal" "hack"',
+        ].join('\n'),
+      );
+    await page.getByTestId('mermaid-import-submit').click();
+    await expect(page.getByTestId('mermaid-import-warnings')).toBeVisible();
+    await page.locator('.modal-footer').getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(page.locator('.board-host-svg .plait-text-container', { hasText: 'SQLite' })).toBeVisible();
+    await expect(page.getByTestId('save-status-pill')).toHaveText('Saved', { timeout: 10_000 });
+
+    // Deleted-board (404) recovery across two tabs
+    const boardUrl = page.url();
+    const page2 = await context.newPage();
+    await page2.goto(boardUrl);
+    await expect(page2.getByTestId('save-status-pill')).toHaveText('Saved', { timeout: 10_000 });
+
+    await page.bringToFront();
+    await boardCard.locator('button[title="Delete board"]').click();
+    await boardCard.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(page.getByTestId(`board-item-${boardId}`)).toHaveCount(0);
+
+    await page2.bringToFront();
+    const nodeInTab2 = page2.locator('.board-host-svg .plait-text-container').first();
+    const box2 = await nodeInTab2.boundingBox();
+    expect(box2).toBeTruthy();
+    await page2.mouse.click(box2!.x + box2!.width / 2, box2!.y + box2!.height / 2);
+    await page2.keyboard.press('Tab');
+    await expect(page2.getByTestId('deleted-board-banner')).toBeVisible({ timeout: 10_000 });
+    await page2.getByTestId('deleted-save-new-btn').click();
+    await expect(page2.getByTestId('deleted-board-banner')).toHaveCount(0);
+    await expect(page2.getByTestId('save-status-pill')).toHaveText('Saved', { timeout: 10_000 });
+    const recoveredBoardId = new URL(page2.url()).searchParams.get('board');
+    expect(recoveredBoardId).toBeTruthy();
+    expect(recoveredBoardId).not.toBe(boardId);
+    await page2.close();
+
+    // Delete temporary folder cleanly to verify folder DELETE API
+    await page.getByRole('button', { name: `Delete folder ${folderName}` }).click();
+    await expect(page.getByTestId(`folder-filter-${folderName}`)).toHaveCount(0);
 
     // Assert zero outbound network calls, zero CSP violations, zero SecurityErrors.
     const collectedCsp = await page.evaluate(

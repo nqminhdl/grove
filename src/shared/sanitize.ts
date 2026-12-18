@@ -13,6 +13,8 @@ const CSS_IMPORT_RE = /@import\s+(?:url\([^)]*\)|["'][^"']*["'])\s*;?/gi;
 const CSS_URL_FN_RE = /\burl\(\s*(?:["'][^"']*["']|[^)]+)\s*\)/gi;
 const HTML_TAG_FALLBACK_RE = /<\/?[a-zA-Z][^>]*>|<!--[\s\S]*?-->/g;
 const STYLE_OR_SCRIPT_BLOCK_RE = /<(script|style|svg)\b[^>]*>[\s\S]*?<\/\1>/gi;
+const LOCAL_ASSET_URL_RE = /^\/api\/assets\/([0-9a-f]{64})$/i;
+const RASTER_DATA_URI_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i;
 
 function hasControlCharsOrBackslash(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -47,7 +49,41 @@ export function validateSafeHttpUrl(rawUrl: string): string | null {
 }
 
 /**
- * Validates CSS color strings stored on nodes/branches, blocking CSS `url()` or expression injections.
+ * Validates local stored image asset URLs (`/api/assets/<sha256>`), strictly rejecting remote `http:`/`https:` URLs
+ * and SVG `data:` URIs to guarantee zero outbound requests and zero stored SVG XSS.
+ */
+export function validateSafeImageUrl(
+  rawUrl: string,
+  options: { allowRasterDataUri?: boolean } = {},
+): string | null {
+  if (typeof rawUrl !== 'string') {
+    return null;
+  }
+  const trimmed = rawUrl.trim();
+  if (trimmed.length === 0 || hasControlCharsOrBackslash(trimmed)) {
+    return null;
+  }
+  const assetMatch = LOCAL_ASSET_URL_RE.exec(trimmed);
+  if (assetMatch !== null && assetMatch[1] !== undefined) {
+    return `/api/assets/${assetMatch[1].toLowerCase()}`;
+  }
+  if (options.allowRasterDataUri === true && RASTER_DATA_URI_RE.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
+/** Extracts the SHA-256 asset ID if `rawUrl` points to `/api/assets/<sha256>`. */
+export function extractLocalAssetId(rawUrl: string | undefined | null): string | null {
+  if (typeof rawUrl !== 'string') {
+    return null;
+  }
+  const match = LOCAL_ASSET_URL_RE.exec(rawUrl.trim());
+  return match?.[1] !== undefined ? match[1].toLowerCase() : null;
+}
+
+/**
+ * Validates CSS color strings stored on nodes/shapes, blocking CSS `url()` or expression injections.
  */
 export function validateSafeCssColor(rawColor: string): string | null {
   if (typeof rawColor !== 'string') {
@@ -69,6 +105,34 @@ export function validateSafeCssColor(rawColor: string): string | null {
     return trimmed;
   }
   return null;
+}
+
+/**
+ * Validates lightweight cached thumbnail `<svg>` strings so they cannot embed scripts,
+ * event handlers, `<foreignObject>`, `<image href="https://...">`, or external `url(...)`.
+ */
+export function sanitizeThumbnailSvg(rawSvg: string | null | undefined): string | null {
+  if (typeof rawSvg !== 'string') {
+    return null;
+  }
+  const trimmed = rawSvg.trim();
+  if (trimmed.length === 0 || trimmed.length > 128 * 1024) {
+    return null;
+  }
+  if (!trimmed.startsWith('<svg') || !trimmed.endsWith('</svg>')) {
+    return null;
+  }
+  const withoutSafeXmlns = trimmed.replace(/\s+xmlns="http:\/\/www\.w3\.org\/2000\/svg"/g, '');
+  if (
+    /<(script|foreignObject|iframe|object|embed|style|image|use|a)\b/i.test(trimmed) ||
+    /\bon[a-z]+\s*=/i.test(trimmed) ||
+    /(?:javascript|vbscript|data):/i.test(trimmed) ||
+    /\burl\s*\(/i.test(trimmed) ||
+    /https?:\/\//i.test(withoutSafeXmlns)
+  ) {
+    return null;
+  }
+  return trimmed;
 }
 
 function getDOMPurifyInstance(
@@ -202,25 +266,93 @@ export interface SanitizableTopic {
   children: Array<SanitizableTextLeaf | SanitizableLinkNode>;
 }
 
+export interface SanitizableImageItem {
+  url: string;
+  width: number;
+  height: number;
+}
+
 export interface SanitizableMindNode {
   id: string;
   data: {
     topic: SanitizableTopic;
     link?: string;
     emojis?: Array<{ name: string }>;
+    image?: SanitizableImageItem;
   };
   children: SanitizableMindNode[];
   [key: string]: unknown;
 }
 
+export interface SanitizableCanvasElement {
+  id: string;
+  type?: string;
+  url?: string;
+  text?: SanitizableTopic;
+  texts?: Array<{ id?: string; text?: SanitizableTopic; position?: number; [key: string]: unknown }>;
+  cells?: Array<{ text?: SanitizableTopic; [key: string]: unknown }>;
+  data?: {
+    topic?: SanitizableTopic;
+    link?: string;
+    emojis?: Array<{ name: string }>;
+    image?: SanitizableImageItem;
+  };
+  children?: SanitizableMindNode[];
+  [key: string]: unknown;
+}
+
 export interface SanitizableBoardDoc {
   schemaVersion: number;
-  elements: SanitizableMindNode[];
+  elements: Array<SanitizableMindNode | SanitizableCanvasElement>;
+}
+
+function sanitizeTopicParagraph(
+  topic: SanitizableTopic,
+  contextId: string,
+  warnings: string[],
+  windowLike?: DOMPurifyWindow,
+): SanitizableTopic {
+  const nextTopicChildren: Array<SanitizableTextLeaf | SanitizableLinkNode> = [];
+
+  for (const child of topic.children) {
+    if (isLinkTopicChild(child)) {
+      const safeUrl = validateSafeHttpUrl(child.url);
+      const sanitizedLeaves = child.children.map((leaf) => {
+        const res = sanitizePlainTextOrHtml(leaf.text, windowLike);
+        if (res.warnings.length > 0) {
+          warnings.push(...res.warnings);
+        }
+        return { ...leaf, text: res.text };
+      });
+
+      if (safeUrl === null) {
+        warnings.push(`Removed unsafe link URL on node "${contextId}".`);
+        nextTopicChildren.push(...sanitizedLeaves);
+      } else {
+        nextTopicChildren.push({
+          ...child,
+          url: safeUrl,
+          children: sanitizedLeaves,
+        });
+      }
+    } else {
+      const res = sanitizePlainTextOrHtml(child.text, windowLike);
+      if (res.warnings.length > 0) {
+        warnings.push(...res.warnings);
+      }
+      nextTopicChildren.push({ ...child, text: res.text });
+    }
+  }
+
+  return {
+    ...topic,
+    children: nextTopicChildren,
+  };
 }
 
 /**
- * Walks a mindmap document tree, strips unsafe `data.link` and inline Slate `link` URLs
- * (replacing unsafe inline links with plain text leaves), and returns accumulated warnings.
+ * Walks a mindmap or mixed v2 whiteboard document, strips unsafe links and external/SVG image URLs,
+ * and returns the cleaned document + warnings.
  */
 export function sanitizeBoardDocumentLinks<T extends SanitizableBoardDoc>(
   doc: T,
@@ -228,45 +360,10 @@ export function sanitizeBoardDocumentLinks<T extends SanitizableBoardDoc>(
 ): { document: T; warnings: string[] } {
   const warnings: string[] = [];
 
-  const sanitizeNode = (node: SanitizableMindNode): SanitizableMindNode => {
-    const nextTopicChildren: Array<SanitizableTextLeaf | SanitizableLinkNode> = [];
-
-    for (const child of node.data.topic.children) {
-      if (isLinkTopicChild(child)) {
-        const safeUrl = validateSafeHttpUrl(child.url);
-        const sanitizedLeaves = child.children.map((leaf) => {
-          const res = sanitizePlainTextOrHtml(leaf.text, windowLike);
-          if (res.warnings.length > 0) {
-            warnings.push(...res.warnings);
-          }
-          return { ...leaf, text: res.text };
-        });
-
-        if (safeUrl === null) {
-          warnings.push(`Removed unsafe link URL on node "${node.id}".`);
-          nextTopicChildren.push(...sanitizedLeaves);
-        } else {
-          nextTopicChildren.push({
-            ...child,
-            url: safeUrl,
-            children: sanitizedLeaves,
-          });
-        }
-      } else {
-        const res = sanitizePlainTextOrHtml(child.text, windowLike);
-        if (res.warnings.length > 0) {
-          warnings.push(...res.warnings);
-        }
-        nextTopicChildren.push({ ...child, text: res.text });
-      }
-    }
-
+  const sanitizeMindNode = (node: SanitizableMindNode): SanitizableMindNode => {
     const nextData: SanitizableMindNode['data'] = {
       ...node.data,
-      topic: {
-        ...node.data.topic,
-        children: nextTopicChildren,
-      },
+      topic: sanitizeTopicParagraph(node.data.topic, node.id, warnings, windowLike),
     };
 
     if (node.data.link !== undefined) {
@@ -279,16 +376,77 @@ export function sanitizeBoardDocumentLinks<T extends SanitizableBoardDoc>(
       }
     }
 
+    if (node.data.image !== undefined) {
+      const safeImgUrl = validateSafeImageUrl(node.data.image.url);
+      if (safeImgUrl === null) {
+        warnings.push(`Removed unsafe or remote node.data.image on node "${node.id}".`);
+        delete nextData.image;
+      } else {
+        nextData.image = { ...node.data.image, url: safeImgUrl };
+      }
+    }
+
     return {
       ...node,
       data: nextData,
-      children: node.children.map(sanitizeNode),
+      children: node.children.map(sanitizeMindNode),
     };
   };
 
+  const nextElements: Array<SanitizableMindNode | SanitizableCanvasElement> = [];
+  for (const el of doc.elements) {
+    if (
+      'data' in el &&
+      el.data !== undefined &&
+      el.data.topic !== undefined &&
+      Array.isArray(el.children)
+    ) {
+      nextElements.push(sanitizeMindNode(el as SanitizableMindNode));
+      continue;
+    }
+
+    const canvasEl = { ...el } as SanitizableCanvasElement;
+    if (canvasEl.type === 'image' && typeof canvasEl.url === 'string') {
+      const safeImgUrl = validateSafeImageUrl(canvasEl.url);
+      if (safeImgUrl === null) {
+        warnings.push(`Removed unsafe or remote canvas image element "${canvasEl.id}".`);
+        continue;
+      }
+      canvasEl.url = safeImgUrl;
+    }
+
+    if (canvasEl.text?.children !== undefined) {
+      canvasEl.text = sanitizeTopicParagraph(canvasEl.text, canvasEl.id, warnings, windowLike);
+    }
+
+    if (Array.isArray(canvasEl.texts)) {
+      canvasEl.texts = canvasEl.texts.map((entry) =>
+        entry.text?.children !== undefined
+          ? {
+              ...entry,
+              text: sanitizeTopicParagraph(entry.text, canvasEl.id, warnings, windowLike),
+            }
+          : entry,
+      );
+    }
+
+    if (Array.isArray(canvasEl.cells)) {
+      canvasEl.cells = canvasEl.cells.map((cell) =>
+        cell.text?.children !== undefined
+          ? {
+              ...cell,
+              text: sanitizeTopicParagraph(cell.text, canvasEl.id, warnings, windowLike),
+            }
+          : cell,
+      );
+    }
+
+    nextElements.push(canvasEl);
+  }
+
   const sanitizedDoc: T = {
     ...doc,
-    elements: doc.elements.map(sanitizeNode),
+    elements: nextElements,
   };
 
   return {

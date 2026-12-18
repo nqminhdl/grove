@@ -1,8 +1,11 @@
 import { Board, Wrapper } from '@plait-board/react-board';
 import { PlaitBoard, ThemeColorMode, type PlaitElement, type PlaitPlugin } from '@plait/core';
+import { withDraw } from '@plait/draw';
 import { withMind } from '@plait/mind';
 import { createRoot } from 'react-dom/client';
-import type { BoardDocument } from '../../shared/schema.ts';
+import { extractLocalAssetId } from '../../shared/sanitize.ts';
+import { collectDocumentAssetIds, type BoardDocument } from '../../shared/schema.ts';
+import { withFreehand } from '../editor/freehandPlugin.ts';
 import { createLocalMindmapGuardPlugin } from '../editor/mindmapGuardPlugin.ts';
 import type { ResolvedTheme } from '../state/useThemePreference.ts';
 import { buildBundledInterFontFaceCss } from './bundledFonts.ts';
@@ -11,6 +14,81 @@ import {
   serializeMindmapToPureSvg,
   type PureSvgExportResult,
 } from './pureSvgSerializer.ts';
+
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  return await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Failed to encode binary image as data URI.'));
+      }
+    };
+    reader.onerror = () => reject(reader.error ?? new Error('Failed reading image blob.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function resolveBoardAssetDataUris(
+  doc: BoardDocument,
+  svg: SVGSVGElement | null,
+): Promise<Map<string, string>> {
+  const assetIds = new Set<string>(collectDocumentAssetIds(doc));
+  if (svg !== null) {
+    for (const imgEl of Array.from(svg.querySelectorAll('img'))) {
+      const id = extractLocalAssetId(imgEl.getAttribute('src'));
+      if (id !== null) {
+        assetIds.add(id);
+      }
+    }
+  }
+
+  const map = new Map<string, string>();
+  await Promise.all(
+    Array.from(assetIds).map(async (assetId) => {
+      const assetPath = `/api/assets/${assetId}`;
+      try {
+        const res = await fetch(assetPath, { credentials: 'same-origin' });
+        if (!res.ok) return;
+        const blob = await res.blob();
+        const dataUri = await blobToDataUrl(blob);
+        map.set(assetPath, dataUri);
+        map.set(assetId, dataUri);
+      } catch {
+        // Handled cleanly as warning during pure SVG serialization if missing.
+      }
+    }),
+  );
+  return map;
+}
+
+async function waitForImagesInSvg(svg: SVGSVGElement): Promise<void> {
+  const images = Array.from(svg.querySelectorAll('img'));
+  await Promise.all(
+    images.map(async (img) => {
+      if (!img.complete) {
+        await new Promise<void>((resolve) => {
+          const done = (): void => {
+            img.removeEventListener('load', done);
+            img.removeEventListener('error', done);
+            resolve();
+          };
+          img.addEventListener('load', done, { once: true });
+          img.addEventListener('error', done, { once: true });
+          window.setTimeout(done, 1500);
+        });
+      }
+      if (typeof img.decode === 'function') {
+        try {
+          await img.decode();
+        } catch {
+          // Ignore decode failure on incomplete/corrupt images.
+        }
+      }
+    }),
+  );
+}
 
 async function waitForPaintFrames(): Promise<void> {
   if (typeof document !== 'undefined' && document.fonts && 'ready' in document.fonts) {
@@ -34,15 +112,22 @@ export async function renderBoardToPureSvg(options: {
 }): Promise<PureSvgExportResult> {
   const fontFaceCss = buildBundledInterFontFaceCss();
 
+  const resolvedImageDataUris = await resolveBoardAssetDataUris(
+    options.documentSnapshot,
+    options.liveHostSvg,
+  );
+
   if (options.liveHostSvg !== null && options.currentTheme === options.targetTheme) {
     if (typeof document !== 'undefined' && document.fonts && 'ready' in document.fonts) {
       await document.fonts.ready;
     }
+    await waitForImagesInSvg(options.liveHostSvg);
     return serializeMindmapToPureSvg(options.liveHostSvg, {
       targetTheme: options.targetTheme,
       transparent: options.transparent,
       fontFaceCss,
       measurer: domTextLineMeasurer,
+      resolvedImageDataUris,
     });
   }
 
@@ -61,7 +146,12 @@ export async function renderBoardToPureSvg(options: {
   const root = createRoot(hostDiv);
   try {
     let offscreenBoard: PlaitBoard | null = null;
-    const plugins: PlaitPlugin[] = [withMind, createLocalMindmapGuardPlugin()];
+    const plugins: PlaitPlugin[] = [
+      withMind,
+      withDraw,
+      withFreehand,
+      createLocalMindmapGuardPlugin(),
+    ];
     const clonedElements = structuredClone(
       options.documentSnapshot.elements,
     ) as unknown as PlaitElement[];
@@ -99,11 +189,15 @@ export async function renderBoardToPureSvg(options: {
       throw new Error('Failed to mount offscreen mindmap SVG for themed export.');
     }
 
+    await waitForImagesInSvg(hostSvg);
+    await waitForPaintFrames();
+
     return serializeMindmapToPureSvg(hostSvg, {
       targetTheme: options.targetTheme,
       transparent: options.transparent,
       fontFaceCss,
       measurer: domTextLineMeasurer,
+      resolvedImageDataUris,
     });
   } finally {
     root.unmount();

@@ -49,31 +49,33 @@ describe('schema validation', () => {
 
   it('rejects missing isRoot on root and rejects isRoot on descendant', () => {
     const doc = createStarterBoardDocument();
-    doc.elements[0]!.isRoot = false;
+    (doc.elements[0] as import('../../src/shared/schema.ts').MindElement).isRoot = false;
     assert.equal(BoardDocumentSchema.safeParse(doc).success, false);
 
     const doc2 = createStarterBoardDocument();
-    doc2.elements[0]!.children[0]!.isRoot = true;
+    (doc2.elements[0] as import('../../src/shared/schema.ts').MindElement).children[0]!.isRoot = true;
     assert.equal(BoardDocumentSchema.safeParse(doc2).success, false);
   });
 
   it('rejects duplicate node IDs and cyclic trees', () => {
     const doc = createStarterBoardDocument();
-    doc.elements[0]!.children[1]!.id = doc.elements[0]!.children[0]!.id;
+    const docRoot = doc.elements[0] as import('../../src/shared/schema.ts').MindElement;
+    docRoot.children[1]!.id = docRoot.children[0]!.id;
     assert.equal(BoardDocumentSchema.safeParse(doc).success, false);
 
     const cyclicDoc = createStarterBoardDocument();
-    const child = cyclicDoc.elements[0]!.children[0]!;
+    const cyclicRoot = cyclicDoc.elements[0] as import('../../src/shared/schema.ts').MindElement;
+    const child = cyclicRoot.children[0]!;
     child.children.push(child);
     assert.equal(BoardDocumentSchema.safeParse(cyclicDoc).success, false);
   });
 
   it('rejects unknown root/data properties (e.g. forbidden v1 image fields)', () => {
-    const doc = createStarterBoardDocument() as unknown as Record<string, unknown>;
+    const doc = createStarterBoardDocument('Starter', 1) as unknown as Record<string, unknown>;
     doc.extraField = 'unexpected';
     assert.equal(BoardDocumentSchema.safeParse(doc).success, false);
 
-    const withImage = createStarterBoardDocument();
+    const withImage = createStarterBoardDocument('Starter', 1);
     (withImage.elements[0]!.data as Record<string, unknown>).image = {
       url: 'https://evil.example/a.png',
       width: 100,
@@ -84,12 +86,12 @@ describe('schema validation', () => {
 
   it('rejects boards exceeding node, depth, and character ceilings', () => {
     const manyDoc = createStarterBoardDocument();
-    const root = manyDoc.elements[0]!;
+    const root = manyDoc.elements[0] as import('../../src/shared/schema.ts').MindElement;
     root.children = Array.from({ length: MAX_NODES_PER_BOARD }, (_, idx) => makeNode(`n-${idx}`));
     assert.equal(BoardDocumentSchema.safeParse(manyDoc).success, false);
 
     const deepDoc = createStarterBoardDocument();
-    let cursor = deepDoc.elements[0]!;
+    let cursor = deepDoc.elements[0] as import('../../src/shared/schema.ts').MindElement;
     cursor.children = [];
     for (let d = 2; d <= MAX_TREE_DEPTH + 1; d += 1) {
       const next = makeNode(`depth-${d}`);
@@ -99,7 +101,7 @@ describe('schema validation', () => {
     assert.equal(BoardDocumentSchema.safeParse(deepDoc).success, false);
 
     const longTextDoc = createStarterBoardDocument();
-    longTextDoc.elements[0]!.children[0]!.data.topic.children = [
+    (longTextDoc.elements[0] as import('../../src/shared/schema.ts').MindElement).children[0]!.data.topic.children = [
       { text: 'x'.repeat(MAX_NODE_TOPIC_CHARS + 1) },
     ];
     assert.equal(BoardDocumentSchema.safeParse(longTextDoc).success, false);
@@ -107,7 +109,8 @@ describe('schema validation', () => {
 
   it('rejects unsafe URLs inside Slate link nodes and validates BackupEnvelope', () => {
     const doc = createStarterBoardDocument();
-    doc.elements[0]!.children[0]!.data.topic.children = [
+    const docRoot = doc.elements[0] as import('../../src/shared/schema.ts').MindElement;
+    docRoot.children[0]!.data.topic.children = [
       {
         type: 'link',
         url: 'javascript:alert(1)',
@@ -116,7 +119,7 @@ describe('schema validation', () => {
     ];
     assert.equal(BoardDocumentSchema.safeParse(doc).success, false);
 
-    doc.elements[0]!.children[0]!.data.topic.children = [
+    docRoot.children[0]!.data.topic.children = [
       {
         type: 'link',
         url: 'https://example.com/docs',
@@ -136,5 +139,50 @@ describe('schema validation', () => {
       ],
     });
     assert.equal(validEnvelope.success, true);
+  });
+
+  it('validates v2 mixed whiteboard elements, freehand strokes, local assets, and rejects remote/svg images', () => {
+    const sampleHash = 'a'.repeat(64);
+    const v2Doc = {
+      schemaVersion: 2 as const,
+      elements: [
+        createStarterBoardDocument('V2 Root', 2).elements[0]!,
+        {
+          id: 'rect-1',
+          type: 'geometry' as const,
+          shape: 'rectangle',
+          points: [
+            [200, 100],
+            [360, 180],
+          ] as Array<[number, number]>,
+          text: { type: 'paragraph' as const, children: [{ text: 'System Box' }] },
+        },
+        {
+          id: 'free-1',
+          type: 'freehand' as const,
+          points: [
+            [10, 10],
+            [30, 40],
+            [60, 35],
+          ] as Array<[number, number]>,
+          strokeColor: '#2563eb',
+          strokeWidth: 3,
+        },
+        {
+          id: 'img-1',
+          type: 'image' as const,
+          points: [
+            [400, 100],
+            [600, 220],
+          ] as [[number, number], [number, number]],
+          url: `/api/assets/${sampleHash}`,
+        },
+      ],
+    };
+    assert.equal(BoardDocumentSchema.safeParse(v2Doc).success, true);
+
+    const badImg = structuredClone(v2Doc);
+    (badImg.elements[3] as { url: string }).url = 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=';
+    assert.equal(BoardDocumentSchema.safeParse(badImg).success, false);
   });
 });

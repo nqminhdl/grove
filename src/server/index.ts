@@ -224,6 +224,9 @@ export async function startAppServer(options: AppServerOptions): Promise<Running
         await viteClose();
       }
       await new Promise<void>((resolve) => {
+        if (typeof server.closeIdleConnections === 'function') {
+          server.closeIdleConnections();
+        }
         server.close(() => {
           resolve();
         });
@@ -263,6 +266,8 @@ async function runCli(): Promise<void> {
             `user_version: ${report.userVersion}`,
             `boards: ${report.boardCount}`,
             `settings: ${report.settingCount}`,
+            `assets: ${report.assetCount}`,
+            `folders: ${report.folderCount}`,
             `pragmas: journal_mode=${report.pragmas.journalMode} synchronous=${report.pragmas.synchronous} busy_timeout=${report.pragmas.busyTimeout} foreign_keys=${report.pragmas.foreignKeys}`,
           ].join('\n') + '\n',
         );

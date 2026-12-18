@@ -111,7 +111,7 @@ describe('Markdown importer', () => {
   it('validates combined board depth and node count when preparing child subtree insertion', () => {
     const base = createStarterBoardDocument('Existing');
     // Build a deep existing chain of depth 62
-    let cursor = base.elements[0]!;
+    let cursor = base.elements[0] as import('../../src/shared/schema.ts').MindElement;
     cursor.children = [];
     for (let d = 2; d <= 62; d += 1) {
       const next = {

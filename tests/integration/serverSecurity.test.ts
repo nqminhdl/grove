@@ -267,6 +267,109 @@ describe('Loopback HTTP security and API router', () => {
         .filter((f) => f.startsWith('snapshot-') && f.endsWith('.tmp.db'));
       assert.equal(leftoverTmp.length, 0);
 
+      // 7. V2 binary image upload & SVG XSS block + folders/meta/FTS search
+      const validPng = Buffer.from(
+        '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c4944415408d763f8ffff3f0005fe02fea73581840000000049454e44ae426082',
+        'hex',
+      );
+      const assetUpload = await rawLoopbackRequest({
+        port,
+        method: 'POST',
+        path: '/api/assets',
+        headers: {
+          host: validHost,
+          origin: validOrigin,
+          [CUSTOM_REQUEST_HEADER]: CUSTOM_REQUEST_HEADER_VALUE,
+          'content-type': 'image/png',
+        },
+        body: validPng,
+      });
+      assert.equal(assetUpload.statusCode, 201);
+      const assetPayload = JSON.parse(assetUpload.body.toString('utf8')) as {
+        asset: { id: string; url: string };
+      };
+      assert.equal(assetPayload.asset.url, `/api/assets/${assetPayload.asset.id}`);
+
+      const assetFetch = await rawLoopbackRequest({
+        port,
+        method: 'GET',
+        path: assetPayload.asset.url,
+        headers: { host: validHost },
+      });
+      assert.equal(assetFetch.statusCode, 200);
+      assert.equal(assetFetch.headers['x-content-type-options'], 'nosniff');
+      assert.ok(String(assetFetch.headers['content-security-policy']).includes('sandbox'));
+
+      const svgDisguised = await rawLoopbackRequest({
+        port,
+        method: 'POST',
+        path: '/api/assets',
+        headers: {
+          host: validHost,
+          origin: validOrigin,
+          [CUSTOM_REQUEST_HEADER]: CUSTOM_REQUEST_HEADER_VALUE,
+          'content-type': 'image/png',
+        },
+        body: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'),
+      });
+      assert.equal(svgDisguised.statusCode, 400);
+
+      const svgContentType = await rawLoopbackRequest({
+        port,
+        method: 'POST',
+        path: '/api/assets',
+        headers: {
+          host: validHost,
+          origin: validOrigin,
+          [CUSTOM_REQUEST_HEADER]: CUSTOM_REQUEST_HEADER_VALUE,
+          'content-type': 'image/svg+xml',
+        },
+        body: validPng,
+      });
+      assert.equal(svgContentType.statusCode, 415);
+
+      const folderCreate = await rawLoopbackRequest({
+        port,
+        method: 'POST',
+        path: '/api/folders',
+        headers: {
+          host: validHost,
+          origin: validOrigin,
+          [CUSTOM_REQUEST_HEADER]: CUSTOM_REQUEST_HEADER_VALUE,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ name: 'Design Docs' }),
+      });
+      assert.equal(folderCreate.statusCode, 201);
+      const folderId = (JSON.parse(folderCreate.body.toString('utf8')) as { folder: { id: string } }).folder.id;
+
+      const metaRes = await rawLoopbackRequest({
+        port,
+        method: 'PATCH',
+        path: `/api/boards/${boardId}/meta`,
+        headers: {
+          host: validHost,
+          origin: validOrigin,
+          [CUSTOM_REQUEST_HEADER]: CUSTOM_REQUEST_HEADER_VALUE,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ expectedVersion: 2, folderId, tags: ['v2-tag'] }),
+      });
+      assert.equal(metaRes.statusCode, 200);
+
+      const searchRes = await rawLoopbackRequest({
+        port,
+        method: 'GET',
+        path: `/api/search?q=Updated&folderId=${encodeURIComponent(folderId)}`,
+        headers: { host: validHost },
+      });
+      assert.equal(searchRes.statusCode, 200);
+      const searchPayload = JSON.parse(searchRes.body.toString('utf8')) as {
+        results: Array<{ boardId: string }>;
+      };
+      assert.equal(searchPayload.results.length, 1);
+      assert.equal(searchPayload.results[0]?.boardId, boardId);
+
       // Bodyless DELETE without Content-Type succeeds with Origin + X-Requested-With
       const deleteRes = await rawLoopbackRequest({
         port,

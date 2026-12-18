@@ -1,5 +1,9 @@
 import type http from 'node:http';
-import { CUSTOM_REQUEST_HEADER, CUSTOM_REQUEST_HEADER_VALUE } from '../shared/limits.ts';
+import {
+  ALLOWED_IMAGE_MIME_TYPES,
+  CUSTOM_REQUEST_HEADER,
+  CUSTOM_REQUEST_HEADER_VALUE,
+} from '../shared/limits.ts';
 
 export class PayloadTooLargeError extends Error {
   readonly maxBytes: number;
@@ -94,12 +98,13 @@ export function isMutatingMethod(method: string | undefined): boolean {
 }
 
 /**
- * Validates Origin, Sec-Fetch-Site (when present), custom X-Requested-With header, and JSON Content-Type
- * on mutating API calls. Bodyless DELETE exempts Content-Type while preserving Origin/header checks.
+ * Validates Origin, Sec-Fetch-Site (when present), custom X-Requested-With header, and JSON (or binary raster
+ * for `/api/assets`) Content-Type on mutating API calls. Bodyless DELETE exempts Content-Type.
  */
 export function validateMutationRequest(
   req: http.IncomingMessage,
   boundPort: number,
+  options: { allowBinaryImage?: boolean } = {},
 ): MutationGuardResult | MutationGuardFailure {
   const method = (req.method ?? 'GET').toUpperCase();
   if (!MUTATING_METHODS.has(method)) {
@@ -138,15 +143,23 @@ export function validateMutationRequest(
 
   if (BODY_CARRYING_METHODS.has(method)) {
     const contentType = req.headers['content-type'];
-    if (
-      typeof contentType !== 'string' ||
-      !/^application\/json(?:\s*;.*)?$/i.test(contentType.trim())
-    ) {
+    const trimmed = typeof contentType === 'string' ? contentType.trim().toLowerCase() : '';
+    const isJson = /^application\/json(?:\s*;.*)?$/.test(trimmed);
+    const isAllowedImage =
+      options.allowBinaryImage === true &&
+      ALLOWED_IMAGE_MIME_TYPES.some(
+        (mime) => trimmed === mime || trimmed.startsWith(`${mime};`),
+      );
+
+    if (!isJson && !(options.allowBinaryImage === true && isAllowedImage)) {
       return {
         ok: false,
         statusCode: 415,
         errorCode: 'UNSUPPORTED_MEDIA_TYPE',
-        message: 'Content-Type must be application/json.',
+        message:
+          options.allowBinaryImage === true
+            ? 'Content-Type must be image/png, image/jpeg, or image/webp.'
+            : 'Content-Type must be application/json.',
       };
     }
   }
@@ -154,14 +167,10 @@ export function validateMutationRequest(
   return { ok: true };
 }
 
-/**
- * Streams and parses a JSON body while enforcing a hard `maxBytes` byte cap even if
- * `Content-Length` is omitted or spoofed.
- */
-export function readJsonBodyWithLimit(
+function readStreamWithLimit(
   req: http.IncomingMessage,
   maxBytes: number,
-): Promise<unknown> {
+): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const declaredLengthRaw = req.headers['content-length'];
     if (typeof declaredLengthRaw === 'string' && /^\d+$/.test(declaredLengthRaw.trim())) {
@@ -205,16 +214,7 @@ export function readJsonBodyWithLimit(
       }
       settled = true;
       cleanup();
-      const raw = Buffer.concat(chunks).toString('utf8');
-      if (raw.trim().length === 0) {
-        reject(new InvalidJsonError('Request body cannot be empty.'));
-        return;
-      }
-      try {
-        resolve(JSON.parse(raw) as unknown);
-      } catch {
-        reject(new InvalidJsonError('Request body is not valid JSON.'));
-      }
+      resolve(Buffer.concat(chunks));
     };
 
     const onError = (err: Error): void => {
@@ -230,4 +230,29 @@ export function readJsonBodyWithLimit(
     req.on('end', onEnd);
     req.on('error', onError);
   });
+}
+
+/** Streams and parses a JSON body while enforcing a hard `maxBytes` byte cap. */
+export async function readJsonBodyWithLimit(
+  req: http.IncomingMessage,
+  maxBytes: number,
+): Promise<unknown> {
+  const buf = await readStreamWithLimit(req, maxBytes);
+  const raw = buf.toString('utf8');
+  if (raw.trim().length === 0) {
+    throw new InvalidJsonError('Request body cannot be empty.');
+  }
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch {
+    throw new InvalidJsonError('Request body is not valid JSON.');
+  }
+}
+
+/** Streams a raw binary request body while enforcing a hard `maxBytes` byte cap. */
+export async function readBinaryBodyWithLimit(
+  req: http.IncomingMessage,
+  maxBytes: number,
+): Promise<Uint8Array> {
+  return readStreamWithLimit(req, maxBytes);
 }

@@ -1,7 +1,7 @@
-import type { MindLayoutType } from '@plait/layouts';
 import { ATTACHED_ELEMENT_CLASS_NAME } from '@plait/core';
-import { ExternalLink, Link2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import type { MindLayoutType } from '@plait/layouts';
+import { ExternalLink, ImagePlus, Link2, Trash2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import {
   MINDMAP_NODE_COLOR_PRESETS,
   type MindmapNodeColorPreset,
@@ -15,6 +15,8 @@ interface NodeFormatPopoverProps {
   onToggleEmoji: (emojiName: string) => void;
   onSetNodeColor: (preset: MindmapNodeColorPreset) => void;
   onSetNodeLink: (url: string) => { ok: boolean; error?: string };
+  onAttachNodeImage: (file: File) => void;
+  onRemoveNodeImage: () => void;
 }
 
 const EMOJI_PRESETS = ['🚀', '✅', '⚠️', '💡', '📌', '❓'] as const;
@@ -34,10 +36,13 @@ export function NodeFormatPopover({
   onToggleEmoji,
   onSetNodeColor,
   onSetNodeLink,
+  onAttachNodeImage,
+  onRemoveNodeImage,
 }: NodeFormatPopoverProps) {
   const [editingLink, setEditingLink] = useState(false);
   const [linkInput, setLinkInput] = useState(selectedNode.data.link ?? '');
   const [linkError, setLinkError] = useState<string | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setLinkInput(selectedNode.data.link ?? '');
@@ -132,6 +137,42 @@ export function NodeFormatPopover({
             Open
           </a>
         )}
+        <button
+          type="button"
+          className="icon-btn"
+          title="Attach image to node (PNG/JPEG/WebP)"
+          onClick={() => imageInputRef.current?.click()}
+          data-testid="node-attach-image-btn"
+        >
+          <ImagePlus size={14} />
+          Image
+        </button>
+        {selectedNode.data.image !== undefined && (
+          <button
+            type="button"
+            className="icon-btn"
+            title="Remove node image"
+            aria-label="Remove node image"
+            onClick={onRemoveNodeImage}
+            data-testid="node-remove-image-btn"
+          >
+            <Trash2 size={13} />
+          </button>
+        )}
+        <input
+          ref={imageInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file !== undefined) {
+              onAttachNodeImage(file);
+            }
+            e.target.value = '';
+          }}
+          data-testid="node-image-file-input"
+        />
       </div>
 
       {editingLink && (

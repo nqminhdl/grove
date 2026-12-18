@@ -1,14 +1,18 @@
 import { Board, Wrapper, type BoardChangeData, useBoard } from '@plait-board/react-board';
+import { BoardCreationMode, setCreationMode, type CommonImageItem } from '@plait/common';
 import {
   BoardTransforms,
+  getSelectedElements,
   PlaitBoard,
   PlaitHistoryBoard,
+  PlaitPointerType,
   ThemeColorMode,
   Transforms,
   type PlaitElement,
   type PlaitPlugin,
   type Viewport,
 } from '@plait/core';
+import { ArrowLineShape, BasicShapes, DrawTransforms, PlaitDrawElement, withDraw } from '@plait/draw';
 import type { MindLayoutType } from '@plait/layouts';
 import {
   getSelectedMindElements,
@@ -24,9 +28,27 @@ import {
   type BoardDocument,
   type BoardRecord,
   type MindElement,
+  type PlaitCanvasElement,
 } from '../../shared/schema.ts';
+import { apiClient } from '../api/client.ts';
 import type { ResolvedTheme } from '../state/useThemePreference.ts';
+import { FREEHAND_POINTER, isFreehandElement, withFreehand } from './freehandPlugin.ts';
 import { createLocalMindmapGuardPlugin } from './mindmapGuardPlugin.ts';
+
+export type WorkspaceToolPointer =
+  | 'selection'
+  | 'hand'
+  | 'rectangle'
+  | 'ellipse'
+  | 'diamond'
+  | 'text'
+  | 'straight'
+  | 'freehand';
+
+export interface WorkspaceSelectionState {
+  mindNode: MindElement | null;
+  drawElement: PlaitCanvasElement | null;
+}
 
 export interface MindmapEditorController {
   zoomIn: () => void;
@@ -34,11 +56,22 @@ export interface MindmapEditorController {
   fitView: () => void;
   undo: () => void;
   redo: () => void;
+  setToolPointer: (pointer: WorkspaceToolPointer) => void;
   setLayout: (layout: MindLayoutType) => void;
   toggleEmoji: (emojiName: string) => void;
   setNodeColor: (preset: MindmapNodeColorPreset) => void;
   setNodeLink: (rawUrl: string) => { ok: boolean; error?: string };
+  setNodeImage: (file: File) => Promise<void>;
+  removeNodeImage: () => void;
+  insertCanvasImage: (file: File) => Promise<void>;
+  setDrawStyle: (options: {
+    colorPreset?: MindmapNodeColorPreset;
+    strokeWidth?: number;
+    strokeStyle?: 'solid' | 'dashed' | 'dotted';
+    arrowShape?: 'straight' | 'curve' | 'elbow';
+  }) => void;
   insertChildSubtree: (nodes: MindElement[], targetNodeId: string | null) => void;
+  insertDiagramElements: (elements: PlaitCanvasElement[]) => void;
   getBoardHostSvg: () => SVGSVGElement | null;
   getCurrentDocument: () => BoardDocument;
   getResolvedTheme: () => ResolvedTheme;
@@ -48,7 +81,8 @@ interface MindmapCanvasProps {
   boardRecord: BoardRecord;
   resolvedTheme: ResolvedTheme;
   onDocumentChange: (doc: BoardDocument) => void;
-  onSelectionChange: (selectedNode: MindElement | null) => void;
+  onSelectionChange: (selection: WorkspaceSelectionState) => void;
+  onPointerChange: (pointer: WorkspaceToolPointer) => void;
   onWarning: (message: string) => void;
   onControllerReady: (controller: MindmapEditorController | null) => void;
 }
@@ -95,6 +129,22 @@ function writeStoredViewport(boardId: string, viewport: Viewport): void {
   }
 }
 
+function stripNullProperties(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(stripNullProperties);
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== null && v !== undefined) {
+        out[k] = stripNullProperties(v);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
 const NODE_COLOR_MAP: Record<
   MindmapNodeColorPreset,
   { fill: string | null; strokeColor: string | null }
@@ -119,16 +169,67 @@ const DARK_NODE_COLOR_MAP: Record<
   rose: { fill: '#4c0519', strokeColor: '#fb7185' },
 };
 
+function toNormalizedPointer(rawPointer: string): WorkspaceToolPointer {
+  switch (rawPointer) {
+    case PlaitPointerType.hand:
+      return 'hand';
+    case BasicShapes.rectangle:
+      return 'rectangle';
+    case BasicShapes.ellipse:
+      return 'ellipse';
+    case BasicShapes.diamond:
+      return 'diamond';
+    case BasicShapes.text:
+      return 'text';
+    case ArrowLineShape.straight:
+      return 'straight';
+    case FREEHAND_POINTER:
+      return 'freehand';
+    default:
+      return 'selection';
+  }
+}
+
+async function uploadImageFileForPlait(file: File, maxWidth: number): Promise<CommonImageItem> {
+  const uploaded = await apiClient.uploadAsset(file);
+  const scale = uploaded.width > maxWidth ? maxWidth / uploaded.width : 1;
+  return {
+    url: uploaded.url,
+    width: Math.max(24, Math.round(uploaded.width * scale)),
+    height: Math.max(24, Math.round(uploaded.height * scale)),
+  };
+}
+
+function readSelectionState(board: PlaitBoard): WorkspaceSelectionState {
+  const selectedMind = getSelectedMindElements(board)[0] ?? null;
+  if (selectedMind !== null) {
+    return {
+      mindNode: selectedMind as unknown as MindElement,
+      drawElement: null,
+    };
+  }
+  const allSelected = getSelectedElements(board);
+  const selectedDraw = allSelected.find(
+    (el) => PlaitDrawElement.isDrawElement(el) || isFreehandElement(el),
+  );
+  return {
+    mindNode: null,
+    drawElement: selectedDraw !== undefined ? (selectedDraw as unknown as PlaitCanvasElement) : null,
+  };
+}
+
 function BoardControllerBridge({
   boardRecord,
   resolvedTheme,
   boardRef,
+  onPointerChange,
   onControllerReady,
   onWarning,
 }: {
   boardRecord: BoardRecord;
   resolvedTheme: ResolvedTheme;
   boardRef: MutableRefObject<PlaitBoard | null>;
+  onPointerChange: (pointer: WorkspaceToolPointer) => void;
   onControllerReady: (controller: MindmapEditorController | null) => void;
   onWarning: (message: string) => void;
 }) {
@@ -183,6 +284,16 @@ function BoardControllerBridge({
       },
       redo: () => {
         board.redo();
+      },
+      setToolPointer: (pointer) => {
+        const isDrawingTool = pointer !== 'selection' && pointer !== 'hand';
+        if (isDrawingTool) {
+          setCreationMode(board, BoardCreationMode.drawing);
+        } else {
+          setCreationMode(board, undefined as unknown as BoardCreationMode);
+        }
+        BoardTransforms.updatePointerType(board, pointer);
+        onPointerChange(pointer);
       },
       setLayout: (layout) => {
         const selected = getSelectedMindElements(board)[0];
@@ -254,6 +365,74 @@ function BoardControllerBridge({
         Transforms.setNode(board, { data: nextData } as unknown as Partial<PlaitElement>, path);
         return { ok: true };
       },
+      setNodeImage: async (file) => {
+        const selected = getSelectedMindElements(board)[0];
+        if (!selected) {
+          onWarning('Select a mindmap node first to attach an image.');
+          return;
+        }
+        try {
+          const imageItem = await uploadImageFileForPlait(file, 220);
+          MindTransforms.setImage(board, selected, imageItem);
+        } catch (err) {
+          onWarning(err instanceof Error ? err.message : 'Failed to upload node image.');
+        }
+      },
+      removeNodeImage: () => {
+        const selected = getSelectedMindElements(board)[0];
+        if (!selected || !selected.data.image) {
+          return;
+        }
+        const path = PlaitBoard.findPath(board, selected);
+        const nextData = { ...selected.data } as Record<string, unknown>;
+        delete nextData.image;
+        Transforms.setNode(board, { data: nextData } as unknown as Partial<PlaitElement>, path);
+      },
+      insertCanvasImage: async (file) => {
+        try {
+          const imageItem = await uploadImageFileForPlait(file, 420);
+          DrawTransforms.insertImage(board, imageItem);
+          setCreationMode(board, undefined as unknown as BoardCreationMode);
+          BoardTransforms.updatePointerType(board, PlaitPointerType.selection);
+          onPointerChange('selection');
+        } catch (err) {
+          onWarning(err instanceof Error ? err.message : 'Failed to upload canvas image.');
+        }
+      },
+      setDrawStyle: (options) => {
+        const targets = getSelectedElements(board).filter(
+          (el) => PlaitDrawElement.isDrawElement(el) || isFreehandElement(el),
+        );
+        if (targets.length === 0) {
+          return;
+        }
+        const palette =
+          resolvedThemeRef.current === 'dark' ? DARK_NODE_COLOR_MAP : NODE_COLOR_MAP;
+
+        for (const el of targets) {
+          const path = PlaitBoard.findPath(board, el);
+          const patch: Record<string, unknown> = {};
+          if (options.colorPreset !== undefined) {
+            const colors = palette[options.colorPreset];
+            if (isFreehandElement(el) || PlaitDrawElement.isLine(el)) {
+              patch.strokeColor = colors.strokeColor;
+            } else {
+              patch.fill = colors.fill;
+              patch.strokeColor = colors.strokeColor;
+            }
+          }
+          if (options.strokeWidth !== undefined) {
+            patch.strokeWidth = options.strokeWidth;
+          }
+          if (options.strokeStyle !== undefined) {
+            patch.strokeStyle = options.strokeStyle;
+          }
+          if (options.arrowShape !== undefined && PlaitDrawElement.isArrowLine(el)) {
+            patch.shape = options.arrowShape;
+          }
+          Transforms.setNode(board, patch as Partial<PlaitElement>, path);
+        }
+      },
       insertChildSubtree: (nodes, targetNodeId) => {
         if (nodes.length === 0) {
           return;
@@ -288,6 +467,23 @@ function BoardControllerBridge({
           [...targetPath, insertIndex],
         );
       },
+      insertDiagramElements: (elements) => {
+        if (elements.length === 0) {
+          return;
+        }
+        for (const el of elements) {
+          Transforms.insertNode(
+            board,
+            el as unknown as PlaitElement,
+            [board.children.length],
+          );
+        }
+        requestAnimationFrame(() => {
+          PlaitHistoryBoard.withoutSaving(board, () => {
+            BoardTransforms.fitViewport(board);
+          });
+        });
+      },
       getBoardHostSvg: () => {
         try {
           return PlaitBoard.getHost(board);
@@ -297,8 +493,10 @@ function BoardControllerBridge({
       },
       getCurrentDocument: () => {
         return {
-          schemaVersion: 1,
-          elements: structuredClone(board.children) as unknown as MindElement[],
+          schemaVersion: 2,
+          elements: stripNullProperties(
+            structuredClone(board.children),
+          ) as unknown as PlaitCanvasElement[],
         };
       },
       getResolvedTheme: () => resolvedThemeRef.current,
@@ -308,7 +506,7 @@ function BoardControllerBridge({
     return () => {
       onControllerReady(null);
     };
-  }, [board, boardRecord.id, onControllerReady, onWarning]);
+  }, [board, boardRecord.id, onControllerReady, onPointerChange, onWarning]);
 
   return null;
 }
@@ -318,13 +516,14 @@ export function MindmapCanvas({
   resolvedTheme,
   onDocumentChange,
   onSelectionChange,
+  onPointerChange,
   onWarning,
   onControllerReady,
 }: MindmapCanvasProps) {
   const boardRef = useRef<PlaitBoard | null>(null);
   const initialElements = useMemo(
     () => structuredClone(boardRecord.document.elements) as unknown as PlaitElement[],
-    // Keyed strictly on boardRecord.id; App remounts on explicit reload or board switch.
+    // Keyed cleanly on boardRecord.id; App remounts via reloadEpoch when explicitly reloading.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [boardRecord.id],
   );
@@ -333,14 +532,32 @@ export function MindmapCanvas({
     () => ({
       themeColorMode: resolvedTheme === 'dark' ? ThemeColorMode.dark : ThemeColorMode.default,
     }),
-    // Only capture mount theme for Wrapper; live updates flow through BoardTransforms.
+    // Capture initial mount theme; live updates flow via BoardTransforms.updateThemeColor.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [boardRecord.id],
   );
 
   const plugins = useMemo<PlaitPlugin[]>(() => {
-    return [withMind, createLocalMindmapGuardPlugin(onWarning)];
-  }, [onWarning]);
+    return [
+      withMind,
+      withDraw,
+      withFreehand,
+      createLocalMindmapGuardPlugin({
+        onWarning,
+        onUploadAsset: async (file) => {
+          try {
+            return await uploadImageFileForPlait(file, 320);
+          } catch (err) {
+            onWarning(err instanceof Error ? err.message : 'Failed to store image locally.');
+            return null;
+          }
+        },
+        onPointerSynced: (rawPtr) => {
+          onPointerChange(toNormalizedPointer(rawPtr));
+        },
+      }),
+    ];
+  }, [onPointerChange, onWarning]);
 
   const handleCanvasClick = (event: React.MouseEvent<HTMLDivElement>): void => {
     const target = event.target as HTMLElement | null;
@@ -374,16 +591,14 @@ export function MindmapCanvas({
         }}
         onSelectionChange={() => {
           if (boardRef.current !== null) {
-            const selected = getSelectedMindElements(boardRef.current)[0] ?? null;
-            onSelectionChange(selected as unknown as MindElement | null);
+            onSelectionChange(readSelectionState(boardRef.current));
           } else {
-            onSelectionChange(null);
+            onSelectionChange({ mindNode: null, drawElement: null });
           }
         }}
         onChange={(data: BoardChangeData) => {
           if (boardRef.current !== null) {
-            const selected = getSelectedMindElements(boardRef.current)[0] ?? null;
-            onSelectionChange(selected as unknown as MindElement | null);
+            onSelectionChange(readSelectionState(boardRef.current));
           }
 
           const ops = data.operations ?? [];
@@ -401,8 +616,10 @@ export function MindmapCanvas({
           }
 
           const candidate: BoardDocument = {
-            schemaVersion: 1,
-            elements: structuredClone(data.children) as unknown as MindElement[],
+            schemaVersion: 2,
+            elements: stripNullProperties(
+              structuredClone(data.children),
+            ) as unknown as PlaitCanvasElement[],
           };
           const parsed = BoardDocumentSchema.safeParse(candidate);
           if (parsed.success) {
@@ -414,6 +631,7 @@ export function MindmapCanvas({
           boardRecord={boardRecord}
           resolvedTheme={resolvedTheme}
           boardRef={boardRef}
+          onPointerChange={onPointerChange}
           onControllerReady={onControllerReady}
           onWarning={onWarning}
         />

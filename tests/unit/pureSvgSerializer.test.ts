@@ -84,4 +84,42 @@ describe('PureSvgExporter', () => {
     assert.equal(darkTransparentResult.svgString.includes('fill="#141414"'), false);
     assert.equal(darkTransparentResult.svgString.includes('fill="#242934"'), true);
   });
+
+  it('converts foreignObject local /api/assets raster images to inlined data-URI SVG <image> elements and blocks SVG URIs', () => {
+    const assetHash = 'a'.repeat(64);
+    const assetUrl = `/api/assets/${assetHash}`;
+    const pngDataUri = 'data:image/png;base64,iVBORw0KGgo=';
+    const dom = new JSDOM(
+      `<!doctype html><html><body>
+        <svg class="board-host-svg" width="600" height="400" viewBox="0 0 600 400">
+          <g class="element-host">
+            <foreignObject class="foreign-object-image" x="40" y="50" width="240" height="160">
+              <div xmlns="http://www.w3.org/1999/xhtml" class="workspace-image-container">
+                <img class="workspace-rendered-image" src="${assetUrl}" />
+              </div>
+            </foreignObject>
+            <foreignObject class="foreign-object-image" x="300" y="50" width="120" height="120">
+              <div xmlns="http://www.w3.org/1999/xhtml" class="workspace-image-container">
+                <img class="workspace-rendered-image" src="data:image/svg+xml;base64,PHN2Zy8+" />
+              </div>
+            </foreignObject>
+          </g>
+        </svg>
+      </body></html>`,
+    );
+
+    const liveSvg = dom.window.document.querySelector('svg') as unknown as SVGSVGElement;
+    const result = serializeMindmapToPureSvg(liveSvg, {
+      targetTheme: 'light',
+      measurer: { measureForeignObject: () => [] },
+      resolvedImageDataUris: new Map([[assetUrl, pngDataUri]]),
+    });
+
+    assert.equal(result.svgString.includes('<foreignObject'), false);
+    assert.equal(result.svgString.includes('<image '), true);
+    assert.equal(result.svgString.includes(`href="${pngDataUri}"`), true);
+    assert.equal(result.svgString.includes('preserveAspectRatio="xMidYMid meet"'), true);
+    assert.equal(result.svgString.includes('data:image/svg+xml'), false);
+    assert.equal(result.warnings.length, 1);
+  });
 });

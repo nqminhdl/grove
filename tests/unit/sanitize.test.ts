@@ -2,10 +2,13 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { JSDOM } from 'jsdom';
 import {
+  extractLocalAssetId,
   sanitizeBoardDocumentLinks,
   sanitizePlainTextOrHtml,
+  sanitizeThumbnailSvg,
   validateSafeCssColor,
   validateSafeHttpUrl,
+  validateSafeImageUrl,
   type DOMPurifyWindow,
 } from '../../src/shared/sanitize.ts';
 import { createStarterBoardDocument } from '../../src/shared/schema.ts';
@@ -57,8 +60,9 @@ describe('URL and HTML sanitization', () => {
 
   it('sanitizes unsafe links on board documents while preserving text', () => {
     const doc = createStarterBoardDocument();
-    doc.elements[0]!.children[0]!.data.link = 'javascript:alert(1)';
-    doc.elements[0]!.children[0]!.data.topic.children = [
+    const root = doc.elements[0] as import('../../src/shared/schema.ts').MindElement;
+    root.children[0]!.data.link = 'javascript:alert(1)';
+    root.children[0]!.data.topic.children = [
       {
         type: 'link',
         url: 'data:text/html,<script>1</script>',
@@ -76,14 +80,34 @@ describe('URL and HTML sanitization', () => {
       testWindow,
     );
     assert.ok(warnings.length >= 2);
-    assert.equal(cleaned.elements[0]!.children[0]!.data.link, undefined);
+    const cleanedRoot = cleaned.elements[0] as unknown as import('../../src/shared/schema.ts').MindElement;
+    assert.equal(cleanedRoot.children[0]!.data.link, undefined);
 
-    const children = cleaned.elements[0]!.children[0]!.data.topic.children;
+    const children = cleanedRoot.children[0]!.data.topic.children;
     assert.deepEqual(children[0], { text: 'Untrusted Link Label' });
     assert.deepEqual(children[1], {
       type: 'link',
       url: 'https://example.org/safe',
       children: [{ text: 'Safe Reference' }],
     });
+  });
+
+  it('validates safe local asset image URLs and strips unsafe SVG/event-handler thumbnails', () => {
+    const hash = '0123456789abcdef'.repeat(4);
+    assert.equal(validateSafeImageUrl(`/api/assets/${hash}`), `/api/assets/${hash}`);
+    assert.equal(extractLocalAssetId(`/api/assets/${hash.toUpperCase()}`), hash);
+    assert.equal(validateSafeImageUrl('https://evil.example/x.png'), null);
+    assert.equal(validateSafeImageUrl('data:image/svg+xml;base64,PHN2Zz4='), null);
+    assert.equal(
+      validateSafeImageUrl('data:image/png;base64,iVBORw0KGgo=', { allowRasterDataUri: true }),
+      'data:image/png;base64,iVBORw0KGgo=',
+    );
+
+    const dirtySvg = '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><rect /></svg>';
+    assert.equal(sanitizeThumbnailSvg(dirtySvg), null);
+    const foreignSvg = '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject /></svg>';
+    assert.equal(sanitizeThumbnailSvg(foreignSvg), null);
+    const cleanSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60"><rect width="10" height="10" fill="#2563eb" /></svg>';
+    assert.equal(sanitizeThumbnailSvg(cleanSvg), cleanSvg);
   });
 });

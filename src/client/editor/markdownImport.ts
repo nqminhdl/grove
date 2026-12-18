@@ -19,9 +19,11 @@ import {
 import {
   BoardDocumentSchema,
   extractMindTopicText,
+  isMindCanvasElement,
   validateMindTreeInvariants,
   type BoardDocument,
   type MindElement,
+  type PlaitCanvasElement,
   type SlateLinkNode,
   type SlateParagraphNode,
   type SlateTextNode,
@@ -415,8 +417,15 @@ export function convertMarkdownToMindmap(
     throw new MarkdownImportError(check.message);
   }
 
+  const rootCandidate = (parsedDoc.data.elements as readonly PlaitCanvasElement[]).find(
+    isMindCanvasElement,
+  );
+  if (rootCandidate === undefined) {
+    throw new MarkdownImportError('Imported Markdown did not produce a valid mindmap root.');
+  }
+
   return {
-    rootElement: parsedDoc.data.elements[0]!,
+    rootElement: rootCandidate,
     document: parsedDoc.data,
     warnings: Array.from(new Set(combinedWarnings)),
     nodeCount: check.metrics.nodeCount,
@@ -446,14 +455,30 @@ export function prepareSubtreeInsertion(
   targetNodeId: string | null,
   imported: MarkdownImportResult,
 ): { nodesToInsert: MindElement[]; targetDepth: number } {
-  const existingMetrics = validateMindTreeInvariants(existingDoc.elements);
+  const existingMetrics = validateMindTreeInvariants(existingDoc.elements, {
+    requireSingleMindRoot: existingDoc.schemaVersion === 1,
+  });
   if (!existingMetrics.ok) {
     throw new MarkdownImportError(existingMetrics.message);
   }
 
-  const root = existingDoc.elements[0]!;
-  const resolvedTargetId = targetNodeId ?? root.id;
-  const targetDepth = findNodeDepth(root, resolvedTargetId) ?? 1;
+  const existingMindRoot =
+    (existingDoc.elements as readonly PlaitCanvasElement[]).find(isMindCanvasElement) ?? null;
+  if (existingMindRoot === null) {
+    const combinedNodes = existingMetrics.metrics.nodeCount + imported.nodeCount;
+    if (combinedNodes > MAX_NODES_PER_BOARD) {
+      throw new MarkdownImportError(
+        `Combined board would have ${combinedNodes} elements, exceeding the ${MAX_NODES_PER_BOARD}-element limit.`,
+      );
+    }
+    return {
+      nodesToInsert: [imported.rootElement],
+      targetDepth: 0,
+    };
+  }
+
+  const resolvedTargetId = targetNodeId ?? existingMindRoot.id;
+  const targetDepth = findNodeDepth(existingMindRoot, resolvedTargetId) ?? 1;
 
   const stripRootAttributes = (node: MindElement): MindElement => {
     const topicLen = extractMindTopicText(node.data.topic).length;

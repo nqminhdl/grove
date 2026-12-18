@@ -1,5 +1,6 @@
 export type TabSyncEvent =
   | { type: 'board_list_changed'; boardId?: string }
+  | { type: 'folder_list_changed' }
   | { type: 'board_saved'; boardId: string; version: number }
   | { type: 'theme_changed'; theme: 'light' | 'dark' | 'system' };
 

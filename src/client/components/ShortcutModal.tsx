@@ -6,14 +6,15 @@ interface ShortcutModalProps {
 }
 
 const SHORTCUTS: ReadonlyArray<{ keys: string; description: string }> = [
-  { keys: 'Tab', description: 'Insert child node under selected node' },
-  { keys: 'Enter', description: 'Insert sibling node (or confirm text edit)' },
-  { keys: 'Shift + Enter', description: 'Insert line break while editing node text' },
-  { keys: 'Double-Click / Space', description: 'Edit text (Double-Click) or Hold Space + Drag to pan' },
+  { keys: 'Tab', description: 'Insert child mindmap node under selected node' },
+  { keys: 'Enter', description: 'Insert sibling mindmap node (or confirm text edit)' },
+  { keys: 'Shift + Enter', description: 'Insert line break inside node/shape text' },
+  { keys: 'Double-Click / Space', description: 'Edit node/shape text or Hold Space + Drag to pan' },
+  { keys: 'Esc', description: 'Return active drawing tool to Select pointer' },
+  { keys: 'Cmd / Ctrl + V', description: 'Paste sanitized text, elements, or local PNG/JPEG/WebP image' },
   { keys: 'Cmd / Ctrl + Wheel', description: 'Zoom in / out smoothly' },
-  { keys: 'Cmd / Ctrl + Z', description: 'Undo last edit (up to 100 steps per session)' },
-  { keys: 'Cmd / Ctrl + Shift + Z', description: 'Redo' },
-  { keys: 'Delete / Backspace', description: 'Remove selected non-root node(s)' },
+  { keys: 'Cmd / Ctrl + Z / Shift+Z', description: 'Undo / Redo (up to 100 steps per session)' },
+  { keys: 'Delete / Backspace', description: 'Delete selected nodes, shapes, arrows, images, or strokes' },
 ];
 
 export function ShortcutModal({ open, onClose }: ShortcutModalProps) {

@@ -1,24 +1,57 @@
-import { WithTextPluginKey, type WithTextPluginOptions } from '@plait/common';
 import {
+  BoardCreationMode,
+  setCreationMode,
+  WithTextPluginKey,
+  type CommonImageItem,
+  type WithTextPluginOptions,
+} from '@plait/common';
+import {
+  BoardTransforms,
+  getSelectedElements,
+  PlaitBoard,
   PlaitPointerType,
-  type PlaitBoard,
   type PlaitOperation,
   type PlaitOptionsBoard,
   type PlaitPlugin,
+  type Point,
 } from '@plait/core';
-import { MindElement as PlaitMindElementHelper, PlaitMind } from '@plait/mind';
+import { DrawTransforms, PlaitDrawElement } from '@plait/draw';
+import { getSelectedMindElements, MindElement as PlaitMindElementHelper, MindTransforms, PlaitMind } from '@plait/mind';
 import { LinkEditor } from '@plait/text-plugins';
 import type { Editor } from 'slate';
 import type { ReactEditor } from 'slate-react';
-import { MAX_UNDO_STEPS } from '../../shared/limits.ts';
+import { ALLOWED_IMAGE_MIME_TYPES, MAX_UNDO_STEPS } from '../../shared/limits.ts';
 import {
   sanitizeBoardDocumentLinks,
   sanitizePlainTextOrHtml,
   validateSafeHttpUrl,
+  validateSafeImageUrl,
+  type SanitizableCanvasElement,
   type SanitizableMindNode,
 } from '../../shared/sanitize.ts';
+import { FREEHAND_POINTER, isFreehandElement } from './freehandPlugin.ts';
 
 export type WarningNotifier = (message: string) => void;
+
+export interface LocalWorkspacePluginOptions {
+  onWarning?: WarningNotifier;
+  onUploadAsset?: (file: File) => Promise<CommonImageItem | null>;
+  onPointerSynced?: (pointer: string) => void;
+}
+
+const ALLOWED_CANVAS_ELEMENT_TYPES = new Set([
+  'mindmap',
+  'mind',
+  'mind_child',
+  'geometry',
+  'arrow-line',
+  'vector-line',
+  'image',
+  'table',
+  'swimlane',
+  'freehand',
+  'group',
+]);
 
 function withSanitizedSlatePaste(onWarning?: WarningNotifier) {
   return (baseEditor: Editor): Editor => {
@@ -98,8 +131,15 @@ function sanitizeClipboardMindNode(
   }) as SanitizableMindNode['data']['topic'];
   const childrenInput = Array.isArray(rawNode.children) ? rawNode.children : [];
 
-  if (rawData.image !== undefined) {
-    warnings.push('Stripped binary/remote node image during paste (unsupported in v1).');
+  const maybeImg = rawData.image as { url?: string; width?: number; height?: number } | undefined;
+  let safeImage: SanitizableMindNode['data']['image'] | undefined;
+  if (maybeImg !== undefined && typeof maybeImg.url === 'string') {
+    const validImg = validateSafeImageUrl(maybeImg.url);
+    if (validImg !== null && typeof maybeImg.width === 'number' && typeof maybeImg.height === 'number') {
+      safeImage = { url: validImg, width: maybeImg.width, height: maybeImg.height };
+    } else {
+      warnings.push('Stripped remote or unsafe node image URL during paste.');
+    }
   }
 
   const cleanNode: SanitizableMindNode = {
@@ -111,6 +151,7 @@ function sanitizeClipboardMindNode(
       ...(Array.isArray(rawData.emojis)
         ? { emojis: rawData.emojis as Array<{ name: string }> }
         : {}),
+      ...(safeImage !== undefined ? { image: safeImage } : {}),
     },
     children: childrenInput
       .map((child) => sanitizeClipboardMindNode(child as Record<string, unknown>, warnings))
@@ -121,25 +162,41 @@ function sanitizeClipboardMindNode(
 }
 
 /**
- * Custom v1 plugin enforcing single-root mindmap tree invariants, native Unicode emoji rendering,
- * HTML/URL sanitization at canvas & text paste boundaries, and `MAX_UNDO_STEPS` capping.
+ * Custom v2 workspace guard plugin providing local `board.renderImage`, native Unicode emoji
+ * rendering, SQLite asset upload on image paste, HTML/URL sanitization, and `MAX_UNDO_STEPS` capping.
  */
-export function createLocalMindmapGuardPlugin(onWarning?: WarningNotifier): PlaitPlugin {
+export function createLocalMindmapGuardPlugin(
+  configOrWarning?: WarningNotifier | LocalWorkspacePluginOptions,
+): PlaitPlugin {
+  const opts: LocalWorkspacePluginOptions =
+    typeof configOrWarning === 'function' ? { onWarning: configOrWarning } : (configOrWarning ?? {});
+  const { onWarning, onUploadAsset, onPointerSynced } = opts;
+
   return (baseBoard: PlaitBoard): PlaitBoard => {
     const board = baseBoard as PlaitBoard & {
       renderEmoji?: (
         container: Element | DocumentFragment,
-        props: {
-          emojiItem: { name: string };
-          fontSize: number;
-        },
+        props: { emojiItem: { name: string }; fontSize: number },
       ) => {
         destroy: () => void;
         update: (nextProps: { emojiItem: { name: string }; fontSize: number }) => void;
       };
+      renderImage?: (
+        container: Element | DocumentFragment,
+        props: {
+          board: PlaitBoard;
+          imageItem: CommonImageItem;
+          element: unknown;
+          isFocus?: boolean;
+          getRectangle: () => { width: number; height: number };
+        },
+      ) => {
+        destroy: () => void;
+        update: (nextProps: { imageItem?: CommonImageItem; isFocus?: boolean }) => void;
+      };
     };
 
-    const { apply, insertFragment, keyDown } = board;
+    const { apply, insertFragment, keyDown, globalPointerUp } = board;
 
     const optsBoard = board as unknown as PlaitOptionsBoard;
     if (typeof optsBoard.setPluginOptions === 'function') {
@@ -166,14 +223,61 @@ export function createLocalMindmapGuardPlugin(onWarning?: WarningNotifier): Plai
       };
     };
 
+    board.renderImage = (container, props) => {
+      const wrapper = document.createElement('div');
+      wrapper.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
+      wrapper.className = 'workspace-image-container';
+
+      const img = document.createElement('img');
+      img.className = 'workspace-rendered-image';
+      img.draggable = false;
+      img.alt = '';
+
+      const applySafeImage = (imageItem: CommonImageItem): void => {
+        const safeUrl = validateSafeImageUrl(imageItem.url, { allowRasterDataUri: true });
+        if (safeUrl !== null) {
+          img.src = safeUrl;
+          img.style.display = 'block';
+        } else {
+          img.removeAttribute('src');
+          img.style.display = 'none';
+        }
+      };
+
+      applySafeImage(props.imageItem);
+      wrapper.appendChild(img);
+      container.appendChild(wrapper);
+
+      return {
+        update: (nextProps) => {
+          if (nextProps.imageItem !== undefined) {
+            applySafeImage(nextProps.imageItem);
+          }
+          if (nextProps.isFocus !== undefined) {
+            img.dataset.focused = String(nextProps.isFocus);
+          }
+        },
+        destroy: () => {
+          wrapper.remove();
+        },
+      };
+    };
+
     board.keyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && PlaitBoard.getPointer(board) !== PlaitPointerType.selection) {
+        setCreationMode(board, undefined as unknown as BoardCreationMode);
+        BoardTransforms.updatePointerType(board, PlaitPointerType.selection);
+        onPointerSynced?.(PlaitPointerType.selection);
+      }
       if ((event.key === 'm' || event.key === 'M') && !event.metaKey && !event.ctrlKey) {
         return;
       }
       keyDown(event);
-      if (board.pointer !== PlaitPointerType.selection && board.pointer !== PlaitPointerType.hand) {
-        board.pointer = PlaitPointerType.selection;
-      }
+    };
+
+    board.globalPointerUp = (event: PointerEvent) => {
+      globalPointerUp(event);
+      onPointerSynced?.(PlaitBoard.getPointer(board));
     };
 
     board.apply = (operation: PlaitOperation) => {
@@ -182,26 +286,38 @@ export function createLocalMindmapGuardPlugin(onWarning?: WarningNotifier): Plai
         operation.path.length === 1 &&
         board.children.length >= 1
       ) {
-        onWarning?.('Single-root workspace supports one mindmap tree per board in v1.');
-        return;
-      }
-      if (
-        operation.type === 'remove_node' &&
-        operation.path.length === 1 &&
-        board.children.length <= 1
-      ) {
-        return;
-      }
-      if (operation.type === 'insert_node') {
         const rawNode = operation.node as unknown as Record<string, unknown>;
-        const nodeType = rawNode.type;
-        if (nodeType !== 'mindmap' && nodeType !== 'mind' && nodeType !== 'mind_child') {
+        const nodeType = String(rawNode.type ?? '');
+        if (
+          (nodeType === 'mindmap' || nodeType === 'mind') &&
+          board.children.some((el) => PlaitMind.isMind(el))
+        ) {
+          // Keep mindmap root addition explicit via import or single-tree invariant; allow multiple draw/freehand shapes alongside it!
+          onWarning?.('Board already contains a mindmap tree; new nodes insert as child topics or canvas diagrams.');
           return;
         }
+      }
+
+      if (operation.type === 'insert_node') {
+        const rawNode = operation.node as unknown as Record<string, unknown>;
+        const nodeType = String(rawNode.type ?? '');
+        if (!ALLOWED_CANVAS_ELEMENT_TYPES.has(nodeType)) {
+          return;
+        }
+
+        if (nodeType === 'image' && typeof rawNode.url === 'string') {
+          if (validateSafeImageUrl(rawNode.url) === null) {
+            onWarning?.('Blocked remote or SVG image element.');
+            return;
+          }
+        }
         const rawData = rawNode.data as Record<string, unknown> | undefined;
-        if (rawData && rawData.image !== undefined) {
-          delete rawData.image;
-          onWarning?.('Stripped node image (unsupported in v1).');
+        if (rawData?.image !== undefined) {
+          const rawImg = rawData.image as { url?: string };
+          if (typeof rawImg.url !== 'string' || validateSafeImageUrl(rawImg.url) === null) {
+            delete rawData.image;
+            onWarning?.('Blocked remote or unsafe node image URL.');
+          }
         }
       }
 
@@ -218,6 +334,31 @@ export function createLocalMindmapGuardPlugin(onWarning?: WarningNotifier): Plai
         return;
       }
 
+      if (clipboardData.files && clipboardData.files.length > 0) {
+        const file = clipboardData.files[0]!;
+        if (!ALLOWED_IMAGE_MIME_TYPES.some((allowed) => allowed === file.type)) {
+          onWarning?.('Blocked unsupported clipboard image type (only PNG, JPEG, and WebP are allowed; SVG uploads are blocked).');
+          return;
+        }
+        if (onUploadAsset !== undefined) {
+          const selectedBefore = getSelectedElements(board);
+          const selectedMind = getSelectedMindElements(board)[0] ?? null;
+          void onUploadAsset(file)
+            .then((imageItem) => {
+              if (imageItem === null) return;
+              if (selectedMind !== null && selectedBefore.length === 1) {
+                MindTransforms.setImage(board, selectedMind, imageItem);
+              } else {
+                DrawTransforms.insertImage(board, imageItem, targetPoint as Point | undefined);
+              }
+            })
+            .catch((err) => {
+              onWarning?.(err instanceof Error ? err.message : 'Failed to store pasted image locally.');
+            });
+          return;
+        }
+      }
+
       const nextData = { ...clipboardData };
       const warnings: string[] = [];
 
@@ -228,7 +369,7 @@ export function createLocalMindmapGuardPlugin(onWarning?: WarningNotifier): Plai
       }
 
       if (Array.isArray(nextData.elements)) {
-        const sanitizedRoots: SanitizableMindNode[] = [];
+        const sanitizedElements: Array<SanitizableMindNode | SanitizableCanvasElement> = [];
         for (const el of nextData.elements) {
           if (PlaitMindElementHelper.isMindElement(board, el) || PlaitMind.isMind(el)) {
             const clean = sanitizeClipboardMindNode(
@@ -236,13 +377,22 @@ export function createLocalMindmapGuardPlugin(onWarning?: WarningNotifier): Plai
               warnings,
             );
             if (clean !== null) {
-              sanitizedRoots.push(clean);
+              sanitizedElements.push(clean);
             }
+          } else if (PlaitDrawElement.isDrawElement(el) || isFreehandElement(el)) {
+            const candidate = el as unknown as SanitizableCanvasElement;
+            if (candidate.type === 'image' && typeof candidate.url === 'string') {
+              if (validateSafeImageUrl(candidate.url) === null) {
+                warnings.push('Stripped unsafe image URL during paste.');
+                continue;
+              }
+            }
+            sanitizedElements.push(candidate);
           }
         }
         const wrapped = sanitizeBoardDocumentLinks({
-          schemaVersion: 1,
-          elements: sanitizedRoots,
+          schemaVersion: 2,
+          elements: sanitizedElements,
         });
         warnings.push(...wrapped.warnings);
         nextData.elements = wrapped.document.elements as unknown as typeof nextData.elements;
@@ -250,6 +400,11 @@ export function createLocalMindmapGuardPlugin(onWarning?: WarningNotifier): Plai
 
       if (warnings.length > 0) {
         onWarning?.(Array.from(new Set(warnings)).join(' '));
+      }
+
+      if ((PlaitBoard.getPointer(board) as string) === FREEHAND_POINTER) {
+        setCreationMode(board, undefined as unknown as BoardCreationMode);
+        BoardTransforms.updatePointerType(board, PlaitPointerType.selection);
       }
 
       insertFragment(nextData, targetPoint, operationType);

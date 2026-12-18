@@ -7,6 +7,7 @@ import { performance } from 'node:perf_hooks';
 import { ZodError } from 'zod';
 import {
   APP_SCHEMA_VERSION,
+  MAX_ASSET_UPLOAD_BYTES,
   MAX_BOARD_SAVE_BYTES,
   MAX_SETTINGS_BYTES,
   MAX_WORKSPACE_BACKUP_BYTES,
@@ -14,17 +15,22 @@ import {
 import {
   BackupEnvelopeSchema,
   CreateBoardRequestSchema,
+  CreateFolderRequestSchema,
   HealthResponseSchema,
   RenameBoardRequestSchema,
+  RenameFolderRequestSchema,
+  UpdateBoardMetaRequestSchema,
   UpdateBoardRequestSchema,
   UpdateThemeRequestSchema,
 } from '../../shared/schema.ts';
+import { InvalidImageAssetError } from '../db/assetValidation.ts';
 import type { BoardRepository } from '../db/boardRepository.ts';
 import type { SqliteDatabaseHandle } from '../db/sqlite.ts';
 import { logStderr, type RedactedLogFields } from '../logger.ts';
 import {
   InvalidJsonError,
   PayloadTooLargeError,
+  readBinaryBodyWithLimit,
   readJsonBodyWithLimit,
   validateMutationRequest,
 } from '../security.ts';
@@ -97,7 +103,10 @@ export async function handleApiRequest(
   };
 
   try {
-    const mutationGuard = validateMutationRequest(req, ctx.boundPort);
+    const isBinaryAssetUpload = method === 'POST' && pathname === '/api/assets';
+    const mutationGuard = validateMutationRequest(req, ctx.boundPort, {
+      allowBinaryImage: isBinaryAssetUpload,
+    });
     if (!mutationGuard.ok) {
       logMeta.errorCode = mutationGuard.errorCode;
       sendError(res, mutationGuard.statusCode, mutationGuard.errorCode, mutationGuard.message, requestId);
@@ -106,23 +115,125 @@ export async function handleApiRequest(
 
     if (method === 'GET' && pathname === '/api/health') {
       logMeta.op = 'health';
+      const checkReport = ctx.dbHandle.runDbCheck();
       const payload = HealthResponseSchema.parse({
         ok: true,
         nodeVersion: process.version,
         sqliteClass: ctx.dbHandle.sqliteClass,
         schemaVersion: APP_SCHEMA_VERSION,
-        userVersion: ctx.dbHandle.getUserVersion(),
-        pragmas: ctx.dbHandle.pragmas,
+        userVersion: checkReport.userVersion,
+        pragmas: checkReport.pragmas,
         ...ctx.dbHandle.getByteSizes(),
+        assetCount: checkReport.assetCount,
+        folderCount: checkReport.folderCount,
         listenAddress: `127.0.0.1:${ctx.boundPort}`,
       });
       sendJson(res, 200, payload);
       return;
     }
 
+    if (method === 'POST' && pathname === '/api/assets') {
+      logMeta.op = 'assets.upload';
+      const binary = await readBinaryBodyWithLimit(req, MAX_ASSET_UPLOAD_BYTES);
+      const stored = ctx.repo.storeImageAsset(binary);
+      sendJson(res, 201, { asset: stored });
+      return;
+    }
+
+    const assetMatch = /^\/api\/assets\/([^/]+)$/.exec(pathname);
+    if (assetMatch !== null && (method === 'GET' || method === 'HEAD')) {
+      logMeta.op = 'assets.get';
+      const assetId = decodeURIComponent(assetMatch[1] ?? '');
+      const asset = ctx.repo.getImageAsset(assetId);
+      if (asset === null) {
+        logMeta.errorCode = 'ASSET_NOT_FOUND';
+        sendError(res, 404, 'ASSET_NOT_FOUND', `Asset "${assetId}" not found.`, requestId);
+        return;
+      }
+      res.statusCode = 200;
+      res.setHeader('Content-Type', asset.mimeType);
+      res.setHeader('Content-Length', String(asset.byteSize));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      if (method === 'HEAD') {
+        res.end();
+        return;
+      }
+      res.end(asset.data);
+      return;
+    }
+
+    if (pathname === '/api/folders') {
+      if (method === 'GET') {
+        logMeta.op = 'folders.list';
+        sendJson(res, 200, { folders: ctx.repo.listFolders() });
+        return;
+      }
+      if (method === 'POST') {
+        logMeta.op = 'folders.create';
+        const body = await readJsonBodyWithLimit(req, MAX_SETTINGS_BYTES);
+        const parsed = CreateFolderRequestSchema.parse(body);
+        const folder = ctx.repo.createFolder(parsed.name);
+        sendJson(res, 201, { folder });
+        return;
+      }
+    }
+
+    const folderMatch = /^\/api\/folders\/([^/]+)$/.exec(pathname);
+    if (folderMatch !== null) {
+      const folderId = decodeURIComponent(folderMatch[1] ?? '');
+      if (method === 'PATCH') {
+        logMeta.op = 'folders.rename';
+        const body = await readJsonBodyWithLimit(req, MAX_SETTINGS_BYTES);
+        const parsed = RenameFolderRequestSchema.parse(body);
+        const folder = ctx.repo.renameFolder(folderId, parsed.name);
+        if (folder === null) {
+          logMeta.errorCode = 'FOLDER_NOT_FOUND';
+          sendError(res, 404, 'FOLDER_NOT_FOUND', `Folder "${folderId}" not found.`, requestId);
+          return;
+        }
+        sendJson(res, 200, { folder });
+        return;
+      }
+      if (method === 'DELETE') {
+        logMeta.op = 'folders.delete';
+        const deleted = ctx.repo.deleteFolder(folderId);
+        if (!deleted) {
+          logMeta.errorCode = 'FOLDER_NOT_FOUND';
+          sendError(res, 404, 'FOLDER_NOT_FOUND', `Folder "${folderId}" not found.`, requestId);
+          return;
+        }
+        res.statusCode = 204;
+        res.end();
+        return;
+      }
+    }
+
+    if (method === 'GET' && pathname === '/api/search') {
+      logMeta.op = 'boards.search';
+      const q = url.searchParams.get('q') ?? undefined;
+      const folderIdParam = url.searchParams.get('folderId');
+      const tagParam = url.searchParams.get('tag') ?? undefined;
+      const results = ctx.repo.searchBoards({
+        q,
+        ...(folderIdParam !== null ? { folderId: folderIdParam } : {}),
+        tag: tagParam,
+      });
+      sendJson(res, 200, { results });
+      return;
+    }
+
     if (method === 'GET' && pathname === '/api/boards') {
       logMeta.op = 'boards.list';
-      sendJson(res, 200, { boards: ctx.repo.listBoards() });
+      const folderIdParam = url.searchParams.get('folderId');
+      const tagParam = url.searchParams.get('tag') ?? undefined;
+      sendJson(res, 200, {
+        boards: ctx.repo.listBoards({
+          ...(folderIdParam !== null ? { folderId: folderIdParam } : {}),
+          tag: tagParam,
+        }),
+      });
       return;
     }
 
@@ -130,7 +241,10 @@ export async function handleApiRequest(
       logMeta.op = 'boards.create';
       const body = await readJsonBodyWithLimit(req, MAX_BOARD_SAVE_BYTES);
       const parsed = CreateBoardRequestSchema.parse(body);
-      const { board, changes } = ctx.repo.createBoard(parsed.title, parsed.document);
+      const { board, changes } = ctx.repo.createBoard(parsed.title, parsed.document, {
+        folderId: parsed.folderId,
+        tags: parsed.tags,
+      });
       logMeta.boardId = board.id;
       logMeta.sqliteChanges = changes;
       sendJson(res, 201, { board });
@@ -147,6 +261,42 @@ export async function handleApiRequest(
       logMeta.expectedVersion = parsed.expectedVersion;
 
       const result = ctx.repo.renameBoard(boardId, parsed.expectedVersion, parsed.title);
+      if (result.status === 'not_found') {
+        logMeta.errorCode = 'BOARD_NOT_FOUND';
+        sendError(res, 404, 'BOARD_NOT_FOUND', `Board "${boardId}" was not found.`, requestId);
+        return;
+      }
+      if (result.status === 'version_conflict') {
+        logMeta.errorCode = 'VERSION_CONFLICT';
+        logMeta.currentVersion = result.currentVersion;
+        sendError(
+          res,
+          409,
+          'VERSION_CONFLICT',
+          `Board "${boardId}" has newer version ${result.currentVersion}.`,
+          requestId,
+          { currentVersion: result.currentVersion, updatedAt: result.updatedAt },
+        );
+        return;
+      }
+      logMeta.sqliteChanges = result.changes;
+      sendJson(res, 200, { board: result.board });
+      return;
+    }
+
+    const metaMatch = /^\/api\/boards\/([^/]+)\/meta$/.exec(pathname);
+    if (metaMatch !== null && method === 'PATCH') {
+      const boardId = decodeURIComponent(metaMatch[1] ?? '');
+      logMeta.op = 'boards.meta';
+      logMeta.boardId = boardId;
+      const body = await readJsonBodyWithLimit(req, MAX_SETTINGS_BYTES);
+      const parsed = UpdateBoardMetaRequestSchema.parse(body);
+      logMeta.expectedVersion = parsed.expectedVersion;
+
+      const result = ctx.repo.updateBoardMeta(boardId, parsed.expectedVersion, {
+        folderId: parsed.folderId,
+        tags: parsed.tags,
+      });
       if (result.status === 'not_found') {
         logMeta.errorCode = 'BOARD_NOT_FOUND';
         sendError(res, 404, 'BOARD_NOT_FOUND', `Board "${boardId}" was not found.`, requestId);
@@ -198,6 +348,7 @@ export async function handleApiRequest(
           parsed.expectedVersion,
           parsed.document,
           parsed.title,
+          parsed.thumbnailSvg,
         );
         if (result.status === 'not_found') {
           logMeta.errorCode = 'BOARD_NOT_FOUND';
@@ -307,12 +458,10 @@ export async function handleApiRequest(
 
       try {
         await ctx.repo.createSnapshotBackup(tempPath);
-        const stat = await fs.promises.stat(tempPath);
 
         res.statusCode = 200;
         res.setHeader('Content-Type', 'application/vnd.sqlite3');
         res.setHeader('Content-Disposition', 'attachment; filename="mindmaps-snapshot.db"');
-        res.setHeader('Content-Length', String(stat.size));
         res.setHeader('Cache-Control', 'no-store');
 
         await new Promise<void>((resolve, reject) => {
@@ -341,10 +490,15 @@ export async function handleApiRequest(
             if (!finished) {
               finished = true;
               cleanupStream();
-              resolve();
+              void unlinkSilent(tempPath).finally(() => {
+                if (!res.writableEnded) {
+                  res.end();
+                }
+                resolve();
+              });
             }
           });
-          stream.pipe(res);
+          stream.pipe(res, { end: false });
         });
       } finally {
         await unlinkSilent(tempPath);
@@ -360,9 +514,9 @@ export async function handleApiRequest(
       sendError(res, 413, 'PAYLOAD_TOO_LARGE', error.message, requestId);
       return;
     }
-    if (error instanceof InvalidJsonError) {
-      logMeta.errorCode = 'INVALID_JSON';
-      sendError(res, 400, 'INVALID_JSON', error.message, requestId);
+    if (error instanceof InvalidJsonError || error instanceof InvalidImageAssetError) {
+      logMeta.errorCode = error instanceof InvalidImageAssetError ? 'INVALID_IMAGE_ASSET' : 'INVALID_JSON';
+      sendError(res, 400, logMeta.errorCode, error.message, requestId);
       return;
     }
     if (error instanceof ZodError) {
@@ -377,6 +531,16 @@ export async function handleApiRequest(
     if (error instanceof Error && error.message.startsWith('BOARD_NOT_FOUND:')) {
       logMeta.errorCode = 'BOARD_NOT_FOUND';
       sendError(res, 404, 'BOARD_NOT_FOUND', 'Requested board was not found.', requestId);
+      return;
+    }
+    if (error instanceof Error && error.message.startsWith('FOLDER_NOT_FOUND:')) {
+      logMeta.errorCode = 'FOLDER_NOT_FOUND';
+      sendError(res, 404, 'FOLDER_NOT_FOUND', 'Requested folder was not found.', requestId);
+      return;
+    }
+    if (error instanceof Error && /UNIQUE constraint failed: folders\.name/i.test(error.message)) {
+      logMeta.errorCode = 'FOLDER_NAME_CONFLICT';
+      sendError(res, 409, 'FOLDER_NAME_CONFLICT', 'A folder with that name already exists.', requestId);
       return;
     }
 
