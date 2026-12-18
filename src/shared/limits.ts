@@ -80,3 +80,27 @@ export const MINDMAP_NODE_COLOR_PRESETS = [
 ] as const;
 
 export type MindmapNodeColorPreset = (typeof MINDMAP_NODE_COLOR_PRESETS)[number];
+
+/** Built-in mindmap starter templates available when creating a new board. */
+export const MINDMAP_TEMPLATE_IDS = [
+  'classic',
+  'organic',
+  'capsule-mind',
+  'vivid-grid',
+  'concept-pastel',
+  'business-hybrid',
+  'logic-right',
+  'hierarchy-down',
+] as const;
+
+export type MindmapTemplateId = (typeof MINDMAP_TEMPLATE_IDS)[number];
+
+/** Multi-branch palette inspired by organic flow mindmaps (orange, blue, violet, cyan, green, pink). */
+export const ORGANIC_BRANCH_PALETTE = [
+  '#f59e0b',
+  '#3b82f6',
+  '#8b5cf6',
+  '#06b6d4',
+  '#10b981',
+  '#ec4899',
+] as const;

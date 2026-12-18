@@ -8,7 +8,7 @@ interface SidebarProps {
   folders: FolderRecord[];
   activeBoardId: string | null;
   onSelectBoard: (boardId: string) => void;
-  onCreateBoard: (title: string, folderId?: string | null) => Promise<void>;
+  onOpenNewBoardModal: (defaultTitle: string, defaultFolderId: string | null) => void;
   onRenameBoard: (boardId: string, title: string) => Promise<void>;
   onUpdateBoardMeta: (
     boardId: string,
@@ -52,7 +52,7 @@ export function Sidebar({
   folders,
   activeBoardId,
   onSelectBoard,
-  onCreateBoard,
+  onOpenNewBoardModal,
   onRenameBoard,
   onUpdateBoardMeta,
   onDeleteBoard,
@@ -110,21 +110,12 @@ export function Sidebar({
     };
   }, [onSearchBoards, resolvedFolderFilterParam, searchQuery]);
 
-  const handleCreate = async (): Promise<void> => {
-    if (busy) return;
-    setBusy(true);
-    setSidebarError(null);
-    try {
-      const targetFolder =
-        selectedFolderFilter !== 'all' && selectedFolderFilter !== '__unfiled__'
-          ? selectedFolderFilter
-          : null;
-      await onCreateBoard(`Board ${boards.length + 1}`, targetFolder);
-    } catch (err) {
-      setSidebarError(err instanceof Error ? err.message : 'Failed to create board.');
-    } finally {
-      setBusy(false);
-    }
+  const handleCreate = (): void => {
+    const targetFolder =
+      selectedFolderFilter !== 'all' && selectedFolderFilter !== '__unfiled__'
+        ? selectedFolderFilter
+        : null;
+    onOpenNewBoardModal(`Board ${boards.length + 1}`, targetFolder);
   };
 
   const handleCreateFolder = async (): Promise<void> => {
@@ -249,7 +240,7 @@ export function Sidebar({
           <button
             type="button"
             className="text-btn primary"
-            onClick={() => void handleCreate()}
+            onClick={handleCreate}
             disabled={busy}
             data-testid="new-board-btn"
           >

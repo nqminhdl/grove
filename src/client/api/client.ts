@@ -3,6 +3,7 @@ import {
   CUSTOM_REQUEST_HEADER,
   CUSTOM_REQUEST_HEADER_VALUE,
   MAX_ASSET_UPLOAD_BYTES,
+  type MindmapTemplateId,
 } from '../../shared/limits.ts';
 import type {
   AssetUploadResponse,
@@ -118,7 +119,7 @@ export const apiClient = {
   createBoard: async (
     title: string,
     document?: BoardDocument,
-    options: { folderId?: string | null; tags?: string[] } = {},
+    options: { folderId?: string | null; tags?: string[]; templateId?: MindmapTemplateId } = {},
   ): Promise<BoardRecord> => {
     const res = await requestJson<{ board: BoardRecord }>('/api/boards', {
       method: 'POST',
@@ -127,6 +128,7 @@ export const apiClient = {
         ...(document !== undefined ? { document } : {}),
         ...(options.folderId !== undefined ? { folderId: options.folderId } : {}),
         ...(options.tags !== undefined ? { tags: options.tags } : {}),
+        ...(options.templateId !== undefined ? { templateId: options.templateId } : {}),
       },
     });
     return res.board;

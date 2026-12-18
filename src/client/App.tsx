@@ -1,5 +1,6 @@
 import { AlertTriangle, RefreshCw, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { MindmapTemplateId } from '../shared/limits.ts';
 import type { MindElement } from '../shared/schema.ts';
 import { BackupModal } from './components/BackupModal.tsx';
 import { DrawFormatPopover } from './components/DrawFormatPopover.tsx';
@@ -7,6 +8,7 @@ import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { ExportModal, type ExportPreviewResult } from './components/ExportModal.tsx';
 import { MarkdownImportModal } from './components/MarkdownImportModal.tsx';
 import { MermaidImportModal } from './components/MermaidImportModal.tsx';
+import { NewBoardModal } from './components/NewBoardModal.tsx';
 import { NodeFormatPopover } from './components/NodeFormatPopover.tsx';
 import { ShortcutModal } from './components/ShortcutModal.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
@@ -67,6 +69,11 @@ export function App() {
   const [showBackupModal, setShowBackupModal] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
   const [showShortcutModal, setShowShortcutModal] = useState(false);
+  const [newBoardModalDefaults, setNewBoardModalDefaults] = useState<{
+    open: boolean;
+    title: string;
+    folderId: string | null;
+  }>({ open: false, title: 'Board 1', folderId: null });
 
   const controllerRef = useRef<MindmapEditorController | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -365,10 +372,12 @@ export function App() {
           folders={session.folders}
           activeBoardId={session.activeBoard?.id ?? null}
           onSelectBoard={handleSelectBoard}
-          onCreateBoard={async (title, folderId) => {
-            await session.createBoard(title, undefined, { folderId });
-            setSelection(EMPTY_SELECTION);
-            setActiveTool('selection');
+          onOpenNewBoardModal={(defaultTitle, defaultFolderId) => {
+            setNewBoardModalDefaults({
+              open: true,
+              title: defaultTitle,
+              folderId: defaultFolderId,
+            });
           }}
           onRenameBoard={session.renameBoard}
           onUpdateBoardMeta={session.updateBoardMeta}
@@ -415,6 +424,8 @@ export function App() {
             <NodeFormatPopover
               selectedNode={selection.mindNode}
               onSetLayout={(layout) => controllerRef.current?.setLayout(layout)}
+              onSetNodeShape={(shape) => controllerRef.current?.setNodeShape(shape)}
+              onSetBranchShape={(branchShape) => controllerRef.current?.setBranchShape(branchShape)}
               onToggleEmoji={(emoji) => controllerRef.current?.toggleEmoji(emoji)}
               onSetNodeColor={(preset) => controllerRef.current?.setNodeColor(preset)}
               onSetNodeLink={(url) =>
@@ -506,6 +517,19 @@ export function App() {
       />
 
       <ShortcutModal open={showShortcutModal} onClose={() => setShowShortcutModal(false)} />
+
+      <NewBoardModal
+        open={newBoardModalDefaults.open}
+        defaultTitle={newBoardModalDefaults.title}
+        defaultFolderId={newBoardModalDefaults.folderId}
+        folders={session.folders}
+        onClose={() => setNewBoardModalDefaults((prev) => ({ ...prev, open: false }))}
+        onCreateBoard={async (title, templateId: MindmapTemplateId, folderId) => {
+          await session.createBoard(title, undefined, { templateId, folderId });
+          setSelection(EMPTY_SELECTION);
+          setActiveTool('selection');
+        }}
+      />
     </div>
   );
 }

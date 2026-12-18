@@ -28,8 +28,12 @@ All five minor/incomplete v1 drift findings from `2026-12-18_DRIFT_REPORT.md` we
 
 ## 3. v2 Capabilities Architecture
 
-### 3.1 Milestone 2A — Whiteboard Drawing & Freehand Strokes
+### 3.1 Milestone 2A — Templates, Whiteboard Drawing & Freehand Strokes
 
+- **Built-In Mindmap Templates & Node Controls (`src/shared/templates.ts`, `NewBoardModal.tsx`, `NodeFormatPopover.tsx`):**
+  - Creating a new board opens `NewBoardModal` with 8 offline SVG-previewed style templates: **Classic Mindmap** (current default), **Organic Flow** (box-free underline leaves + curved colorful branches), **Vivid Capsule**, **Navy Hub & Cards**, **Concept Pastel**, **Business Hybrid** (level-1 solid pills + level-2 colored underline leaves), **Logic Outline**, and **Hierarchy Chart**.
+  - `mindmapGuardPlugin.ts` auto-inherits `underline` + `branchShape` + palette colors when adding branches to underline subtrees (`Tab` / `Enter`) and preserves template fills across Light/Dark theme toggles (`board.applyTheme`).
+  - `NodeFormatPopover.tsx` adds per-node `Box` / `Underline` shape toggles, `Curve` / `Step` branch styles, and `downward` layout support, backed by unified contrast rules in `src/client/styles/plait.css`.
 - **Coexisting Canvas Elements (`schemaVersion: 2`):**
   - `@plait/draw` (`0.92.3`, MIT) geometries (`rectangle`, `ellipse`, `diamond`), flowchart shapes, `arrow-line` connectors (`straight`, `curve`, `elbow`), `vector-line`, `table`/`swimlane`, and standalone `image` elements coexist alongside one optional `@plait/mind` tree (`isRoot` mindmap validation preserved via `validateMindTreeInvariants`).
   - `src/client/editor/freehandPlugin.ts` implements `withFreehand` (`type: 'freehand'`), recording pointer trails capped at `MAX_FREEHAND_POINTS`, converting polylines into smooth quadratic midpoint SVG paths (`buildSmoothFreehandPath`), and supporting hit detection, marquee selection, drag, delete, and Light/Dark stroke theming.

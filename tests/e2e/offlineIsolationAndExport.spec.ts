@@ -107,8 +107,12 @@ test.describe('Local Mindmap Workspace E2E', () => {
     await expect(page.locator('.board-host-svg')).toBeVisible();
     const initialBoardId = new URL(page.url()).searchParams.get('board');
 
-    // Create a fresh isolated board for this test run.
+    // Create a fresh isolated Classic board for this test run via the template modal.
     await page.getByTestId('new-board-btn').click();
+    await expect(page.getByTestId('new-board-modal')).toBeVisible();
+    await expect(page.getByTestId('template-card-classic')).toHaveAttribute('aria-checked', 'true');
+    await page.getByTestId('new-board-create-submit').click();
+    await expect(page.getByTestId('new-board-modal')).toHaveCount(0);
     await expect
       .poll(() => new URL(page.url()).searchParams.get('board'), { timeout: 10_000 })
       .not.toBe(initialBoardId);
@@ -359,10 +363,44 @@ test.describe('Local Mindmap Workspace E2E', () => {
     await expect(page.getByTestId('save-status-pill')).toHaveText('Saved', { timeout: 10_000 });
     const initialBoardId = new URL(page.url()).searchParams.get('board');
     await page.getByTestId('new-board-btn').click();
+    await expect(page.getByTestId('new-board-modal')).toBeVisible();
+    for (const tplId of [
+      'classic',
+      'organic',
+      'capsule-mind',
+      'vivid-grid',
+      'concept-pastel',
+      'business-hybrid',
+      'logic-right',
+      'hierarchy-down',
+    ]) {
+      await expect(page.getByTestId(`template-card-${tplId}`)).toBeVisible();
+    }
+    await page.getByTestId('template-card-organic').click();
+    await page.getByTestId('new-board-create-submit').click();
+    await expect(page.getByTestId('new-board-modal')).toHaveCount(0);
     await expect
       .poll(() => new URL(page.url()).searchParams.get('board'), { timeout: 10_000 })
       .not.toBe(initialBoardId);
     await expect(page.getByTestId('save-status-pill')).toHaveText('Saved');
+
+    // Verify Organic Flow template underline branches & colorful curved paths render cleanly
+    await expect(page.locator('.board-host-svg .plait-text-container', { hasText: 'Goals & Scope' })).toBeVisible();
+    await expect(page.locator('.board-host-svg path[stroke="#f59e0b"]').first()).toBeVisible();
+    await page.locator('.board-host-svg .plait-text-container', { hasText: 'Goals & Scope' }).click();
+    await expect(page.getByTestId('node-shape-underline')).toHaveClass(/active/);
+    await expect(page.getByTestId('branch-shape-bight')).toHaveClass(/active/);
+
+    // Verify pressing Tab on Root inherits underline styling cleanly
+    const rootNode = page.locator('.board-host-svg g.root > g.text .plait-text-container').first();
+    await rootNode.click();
+    const prevBranchCount = await page.locator('.board-host-svg g.branch').count();
+    await page.keyboard.press('Tab');
+    await expect
+      .poll(() => page.locator('.board-host-svg g.branch').count(), { timeout: 5_000 })
+      .toBe(prevBranchCount + 1);
+    await expect(page.getByTestId('node-shape-underline')).toHaveClass(/active/);
+    await expect(page.getByTestId('save-status-pill')).toHaveText('Saved', { timeout: 10_000 });
 
     const createdUrl = new URL(page.url());
     const boardId = createdUrl.searchParams.get('board');
@@ -522,6 +560,60 @@ test.describe('Local Mindmap Workspace E2E', () => {
     await expect(page.getByTestId(`folder-filter-${folderName}`)).toHaveCount(0);
 
     // Assert zero outbound network calls, zero CSP violations, zero SecurityErrors.
+    const collectedCsp = await page.evaluate(
+      () => (window as unknown as { __cspViolations?: string[] }).__cspViolations ?? [],
+    );
+    expect(guards.outboundRequests).toEqual([]);
+    expect(guards.pageErrors).toEqual([]);
+    expect(collectedCsp).toEqual([]);
+  });
+
+  test('renders vivid capsule and business hybrid templates with readable Light/Dark contrast and zero runtime errors', async ({
+    page,
+  }) => {
+    const guards = attachOfflineAndSecurityGuards(page);
+    await page.goto('/');
+    await expect(page.getByTestId('save-status-pill')).toHaveText('Saved', { timeout: 10_000 });
+
+    // Create Vivid Capsule template & check dark root (#1e293b) keeps light text and mint (#4fd1c5) keeps dark text
+    const startBoardId = new URL(page.url()).searchParams.get('board');
+    await page.getByTestId('new-board-btn').click();
+    await expect(page.getByTestId('new-board-modal')).toBeVisible();
+    await page.getByTestId('new-board-title-input').fill('Mind Map');
+    await page.getByTestId('template-card-capsule-mind').click();
+    await page.getByTestId('new-board-create-submit').click();
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('board'), { timeout: 10_000 })
+      .not.toBe(startBoardId);
+    await expect(page.locator('.board-host-svg g.root > g.text .plait-text-container').first()).toHaveCSS(
+      'color',
+      'rgb(238, 241, 247)',
+    );
+    await expect(page.locator('.board-host-svg g.branch > g.text .plait-text-container').first()).toHaveCSS(
+      'color',
+      'rgb(24, 28, 36)',
+    );
+
+    // Create Business Hybrid template & switch Dark theme: dark root keeps light text, level-2 leaves inherit underline
+    const capsuleBoardId = new URL(page.url()).searchParams.get('board');
+    await page.getByTestId('new-board-btn').click();
+    await page.getByTestId('new-board-title-input').fill('Business Plan');
+    await page.getByTestId('template-card-business-hybrid').click();
+    await page.getByTestId('new-board-create-submit').click();
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('board'), { timeout: 10_000 })
+      .not.toBe(capsuleBoardId);
+    await page.getByTestId('theme-btn-dark').click();
+    await expect(page.locator('.board-host-svg g.root > g.text .plait-text-container').first()).toHaveCSS(
+      'color',
+      'rgb(238, 241, 247)',
+    );
+    await page.locator('.board-host-svg .plait-text-container', { hasText: 'SEO' }).click();
+    await expect(page.getByTestId('node-shape-underline')).toHaveClass(/active/);
+
+    // Reset Light theme cleanly
+    await page.getByTestId('theme-btn-light').click();
+
     const collectedCsp = await page.evaluate(
       () => (window as unknown as { __cspViolations?: string[] }).__cspViolations ?? [],
     );

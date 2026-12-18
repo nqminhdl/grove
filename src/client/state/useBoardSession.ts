@@ -3,6 +3,7 @@ import {
   APP_SCHEMA_VERSION,
   AUTOSAVE_DEBOUNCE_MS,
   MIN_WRITE_INTERVAL_MS,
+  type MindmapTemplateId,
 } from '../../shared/limits.ts';
 import type {
   BackupEnvelope,
@@ -380,7 +381,7 @@ export function useBoardSession(tabSync: TabSyncClient) {
     async (
       title: string,
       doc?: BoardDocument,
-      options: { folderId?: string | null; tags?: string[] } = {},
+      options: { folderId?: string | null; tags?: string[]; templateId?: MindmapTemplateId } = {},
     ): Promise<BoardRecord> => {
       await flushActiveSave();
       const created = await apiClient.createBoard(title, doc, options);

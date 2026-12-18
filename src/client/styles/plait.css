@@ -13,12 +13,12 @@
 }
 
 /* Plait's Dark theme draws the root node with a light #FFFFFF/#f5f5f5 fill unless custom-colored,
-   and nodes may also carry custom dark or pastel preset fills across theme switches. */
+   and nodes may also carry custom dark, vivid, or pastel preset fills across theme switches. */
 .plait-board-container.theme-dark g.root > g.text .plait-text-container {
   color: #181c24;
 }
 
-.plait-board-container.theme-dark
+.plait-board-container.plait-board-container
   :is(g.root, g.branch, g):has(
     > path[fill='#1e3a5f' i],
     > g > path[fill='#1e3a5f' i],
@@ -37,14 +37,34 @@
     > path[fill='#434343' i],
     > g > path[fill='#434343' i],
     > path[fill='#0f172a' i],
-    > g > path[fill='#0f172a' i]
+    > g > path[fill='#0f172a' i],
+    > path[fill='#1f2937' i],
+    > g > path[fill='#1f2937' i],
+    > path[fill='#7c5dfa' i],
+    > g > path[fill='#7c5dfa' i],
+    > path[fill='#7c3aed' i],
+    > g > path[fill='#7c3aed' i],
+    > path[fill='#4b6ea8' i],
+    > g > path[fill='#4b6ea8' i],
+    > path[fill='#e15b64' i],
+    > g > path[fill='#e15b64' i],
+    > path[fill='#f97316' i],
+    > g > path[fill='#f97316' i],
+    > path[fill='#0891b2' i],
+    > g > path[fill='#0891b2' i],
+    > path[fill='#16a34a' i],
+    > g > path[fill='#16a34a' i],
+    > path[fill='#0fb981' i],
+    > g > path[fill='#0fb981' i],
+    > path[fill='#818cf8' i],
+    > g > path[fill='#818cf8' i]
   )
   > g.text
   .plait-text-container {
   color: #eef1f7;
 }
 
-.plait-board-container
+.plait-board-container.plait-board-container
   :is(g.root, g.branch, g):has(
     > path[fill='#ffffff' i],
     > g > path[fill='#ffffff' i],
@@ -61,37 +81,33 @@
     > path[fill='#f3e8ff' i],
     > g > path[fill='#f3e8ff' i],
     > path[fill='#ffe4e6' i],
-    > g > path[fill='#ffe4e6' i]
+    > g > path[fill='#ffe4e6' i],
+    > path[fill='#4fd1c5' i],
+    > g > path[fill='#4fd1c5' i],
+    > path[fill='#facc15' i],
+    > g > path[fill='#facc15' i],
+    > path[fill='#eab308' i],
+    > g > path[fill='#eab308' i],
+    > path[fill='#d9c148' i],
+    > g > path[fill='#d9c148' i],
+    > path[fill='#bae6fd' i],
+    > g > path[fill='#bae6fd' i],
+    > path[fill='#a7f3d0' i],
+    > g > path[fill='#a7f3d0' i],
+    > path[fill='#fbcfe8' i],
+    > g > path[fill='#fbcfe8' i],
+    > path[fill='#fed7aa' i],
+    > g > path[fill='#fed7aa' i],
+    > path[fill='#fde68a' i],
+    > g > path[fill='#fde68a' i],
+    > path[fill='#c7d2fe' i],
+    > g > path[fill='#c7d2fe' i],
+    > path[fill='#93c5fd' i],
+    > g > path[fill='#93c5fd' i]
   )
   > g.text
   .plait-text-container {
   color: #181c24;
-}
-
-.plait-board-container:not(.theme-dark)
-  :is(g.root, g.branch, g):has(
-    > path[fill='#1e3a5f' i],
-    > g > path[fill='#1e3a5f' i],
-    > path[fill='#14532d' i],
-    > g > path[fill='#14532d' i],
-    > path[fill='#451a03' i],
-    > g > path[fill='#451a03' i],
-    > path[fill='#3b0764' i],
-    > g > path[fill='#3b0764' i],
-    > path[fill='#4c0519' i],
-    > g > path[fill='#4c0519' i],
-    > path[fill='#1e293b' i],
-    > g > path[fill='#1e293b' i],
-    > path[fill='#334155' i],
-    > g > path[fill='#334155' i],
-    > path[fill='#434343' i],
-    > g > path[fill='#434343' i],
-    > path[fill='#0f172a' i],
-    > g > path[fill='#0f172a' i]
-  )
-  > g.text
-  .plait-text-container {
-  color: #eef1f7;
 }
 
 .workspace-image-container {

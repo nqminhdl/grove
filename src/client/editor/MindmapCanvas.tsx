@@ -58,6 +58,8 @@ export interface MindmapEditorController {
   redo: () => void;
   setToolPointer: (pointer: WorkspaceToolPointer) => void;
   setLayout: (layout: MindLayoutType) => void;
+  setNodeShape: (shape: 'round-rectangle' | 'underline') => void;
+  setBranchShape: (branchShape: 'bight' | 'polyline') => void;
   toggleEmoji: (emojiName: string) => void;
   setNodeColor: (preset: MindmapNodeColorPreset) => void;
   setNodeLink: (rawUrl: string) => { ok: boolean; error?: string };
@@ -302,7 +304,29 @@ function BoardControllerBridge({
           return;
         }
         const path = PlaitBoard.findPath(board, target);
-        Transforms.setNode(board, { layout } as Partial<PlaitElement>, path);
+        const patch: Record<string, unknown> = { layout };
+        if (layout === 'standard' && Array.isArray(target.children)) {
+          patch.rightNodeCount = Math.ceil(target.children.length / 2);
+        }
+        Transforms.setNode(board, patch as Partial<PlaitElement>, path);
+      },
+      setNodeShape: (shape) => {
+        const selected = getSelectedMindElements(board)[0];
+        if (!selected) {
+          onWarning('Select a mindmap node first to change shape.');
+          return;
+        }
+        const path = PlaitBoard.findPath(board, selected);
+        Transforms.setNode(board, { shape } as Partial<PlaitElement>, path);
+      },
+      setBranchShape: (branchShape) => {
+        const selected = getSelectedMindElements(board)[0];
+        const target = selected ?? (board.children[0] as MindElement | undefined);
+        if (!target) {
+          return;
+        }
+        const path = PlaitBoard.findPath(board, target);
+        Transforms.setNode(board, { branchShape } as Partial<PlaitElement>, path);
       },
       toggleEmoji: (emojiName) => {
         const selected = getSelectedMindElements(board)[0];
@@ -337,6 +361,7 @@ function BoardControllerBridge({
           {
             fill: colors.fill,
             strokeColor: colors.strokeColor,
+            branchColor: colors.strokeColor,
           } as unknown as Partial<PlaitElement>,
           path,
         );

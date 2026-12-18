@@ -12,6 +12,8 @@ import type { MindElement } from '../../shared/schema.ts';
 interface NodeFormatPopoverProps {
   selectedNode: MindElement;
   onSetLayout: (layout: MindLayoutType) => void;
+  onSetNodeShape: (shape: 'round-rectangle' | 'underline') => void;
+  onSetBranchShape: (branchShape: 'bight' | 'polyline') => void;
   onToggleEmoji: (emojiName: string) => void;
   onSetNodeColor: (preset: MindmapNodeColorPreset) => void;
   onSetNodeLink: (url: string) => { ok: boolean; error?: string };
@@ -33,6 +35,8 @@ const SWATCH_STYLES: Record<MindmapNodeColorPreset, string> = {
 export function NodeFormatPopover({
   selectedNode,
   onSetLayout,
+  onSetNodeShape,
+  onSetBranchShape,
   onToggleEmoji,
   onSetNodeColor,
   onSetNodeLink,
@@ -103,16 +107,56 @@ export function NodeFormatPopover({
 
       <div className="popover-section">
         <span className="popover-label">Layout</span>
-        {(['standard', 'right', 'left'] as const).map((layout) => (
+        {(['standard', 'right', 'left', 'downward'] as const).map((layout) => (
           <button
             key={layout}
             type="button"
             className={`icon-btn ${selectedNode.layout === layout ? 'active' : ''}`}
             onClick={() => onSetLayout(layout as MindLayoutType)}
           >
-            {layout}
+            {layout === 'downward' ? 'down' : layout}
           </button>
         ))}
+      </div>
+
+      <div className="popover-section">
+        <span className="popover-label">Node</span>
+        <button
+          type="button"
+          className={`icon-btn ${(selectedNode.shape ?? 'round-rectangle') === 'round-rectangle' ? 'active' : ''}`}
+          onClick={() => onSetNodeShape('round-rectangle')}
+          data-testid="node-shape-box"
+        >
+          Box
+        </button>
+        <button
+          type="button"
+          className={`icon-btn ${selectedNode.shape === 'underline' ? 'active' : ''}`}
+          onClick={() => onSetNodeShape('underline')}
+          data-testid="node-shape-underline"
+        >
+          Underline
+        </button>
+      </div>
+
+      <div className="popover-section">
+        <span className="popover-label">Branch</span>
+        <button
+          type="button"
+          className={`icon-btn ${(selectedNode.branchShape ?? 'bight') === 'bight' ? 'active' : ''}`}
+          onClick={() => onSetBranchShape('bight')}
+          data-testid="branch-shape-bight"
+        >
+          Curve
+        </button>
+        <button
+          type="button"
+          className={`icon-btn ${selectedNode.branchShape === 'polyline' ? 'active' : ''}`}
+          onClick={() => onSetBranchShape('polyline')}
+          data-testid="branch-shape-polyline"
+        >
+          Step
+        </button>
       </div>
 
       <div className="popover-section">

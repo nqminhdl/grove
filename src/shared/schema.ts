@@ -6,6 +6,8 @@ import {
   MAX_NODE_TOPIC_CHARS,
   MAX_NODES_PER_BOARD,
   MAX_TREE_DEPTH,
+  MINDMAP_TEMPLATE_IDS,
+  type MindmapTemplateId,
 } from './limits.ts';
 import {
   extractLocalAssetId,
@@ -14,6 +16,7 @@ import {
   validateSafeHttpUrl,
   validateSafeImageUrl,
 } from './sanitize.ts';
+import { buildTemplateBoardDocument } from './templates.ts';
 
 // Disable Zod v4 eval JIT compilation globally so strict CSP (`script-src 'self'`) emits zero violations.
 z.config({ jitless: true });
@@ -811,10 +814,13 @@ export const BackupEnvelopeSchema = z.strictObject({
 
 export type BackupEnvelope = z.infer<typeof BackupEnvelopeSchema>;
 
+export const MindmapTemplateIdSchema = z.enum(MINDMAP_TEMPLATE_IDS);
+
 export const CreateBoardRequestSchema = z.strictObject({
   title: z.string().trim().min(1).max(200),
   folderId: z.string().min(1).max(128).nullable().optional(),
   tags: BoardTagsArraySchema.optional(),
+  templateId: MindmapTemplateIdSchema.optional(),
   document: BoardDocumentSchema.optional(),
 });
 
@@ -916,54 +922,20 @@ export type ErrorResponse = z.infer<typeof ErrorResponseSchema>;
 
 /** Builds a clean single-root starter mindmap document conforming to `@plait/mind`. */
 export function createStarterBoardDocument(rootTitle?: string): BoardDocumentV2;
-export function createStarterBoardDocument(rootTitle: string | undefined, schemaVersion: 1): BoardDocumentV1;
-export function createStarterBoardDocument(rootTitle: string | undefined, schemaVersion: 2): BoardDocumentV2;
+export function createStarterBoardDocument(
+  rootTitle: string | undefined,
+  schemaVersion: 1,
+  templateId?: MindmapTemplateId,
+): BoardDocumentV1;
+export function createStarterBoardDocument(
+  rootTitle: string | undefined,
+  schemaVersion: 2,
+  templateId?: MindmapTemplateId,
+): BoardDocumentV2;
 export function createStarterBoardDocument(
   rootTitle = 'Central Topic',
   schemaVersion: 1 | 2 = APP_SCHEMA_VERSION,
+  templateId: MindmapTemplateId = 'classic',
 ): BoardDocument {
-  const safeTitle = rootTitle.trim() || 'Central Topic';
-  const root: MindElement = {
-    id: 'root-node-1',
-    type: 'mindmap',
-    isRoot: true,
-    layout: 'standard',
-    rightNodeCount: 2,
-    points: [[0, 0]],
-    data: {
-      topic: {
-        type: 'paragraph',
-        children: [{ text: safeTitle }],
-      },
-    },
-    children: [
-      {
-        id: 'branch-node-1',
-        type: 'mind_child',
-        data: {
-          topic: {
-            type: 'paragraph',
-            children: [{ text: 'Main Idea 1' }],
-          },
-        },
-        children: [],
-      },
-      {
-        id: 'branch-node-2',
-        type: 'mind_child',
-        data: {
-          topic: {
-            type: 'paragraph',
-            children: [{ text: 'Main Idea 2' }],
-          },
-        },
-        children: [],
-      },
-    ],
-  };
-
-  if (schemaVersion === 1) {
-    return { schemaVersion: 1, elements: [root] };
-  }
-  return { schemaVersion: 2, elements: [root] };
+  return buildTemplateBoardDocument(templateId, rootTitle, schemaVersion);
 }

@@ -4,6 +4,7 @@ import {
   MAX_NODE_TOPIC_CHARS,
   MAX_NODES_PER_BOARD,
   MAX_TREE_DEPTH,
+  MINDMAP_TEMPLATE_IDS,
 } from '../../src/shared/limits.ts';
 import {
   BackupEnvelopeSchema,
@@ -184,5 +185,21 @@ describe('schema validation', () => {
     const badImg = structuredClone(v2Doc);
     (badImg.elements[3] as { url: string }).url = 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=';
     assert.equal(BoardDocumentSchema.safeParse(badImg).success, false);
+  });
+
+  it('builds schema-valid starter documents for all mindmap templates including organic underline', () => {
+    for (const templateId of MINDMAP_TEMPLATE_IDS) {
+      const doc = createStarterBoardDocument(`Template ${templateId}`, 2, templateId);
+      assert.equal(BoardDocumentSchema.safeParse(doc).success, true);
+      const root = doc.elements[0] as MindElement;
+      assert.equal(root.isRoot, true);
+      assert.ok(root.children.length >= 2);
+      if (templateId === 'organic') {
+        assert.equal(root.shape, 'round-rectangle');
+        assert.equal(root.branchShape, 'bight');
+        assert.equal(root.children[0]!.shape, 'underline');
+        assert.ok(root.children[0]!.branchColor);
+      }
+    }
   });
 });

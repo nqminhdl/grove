@@ -20,7 +20,11 @@ import { getSelectedMindElements, MindElement as PlaitMindElementHelper, MindTra
 import { LinkEditor } from '@plait/text-plugins';
 import type { Editor } from 'slate';
 import type { ReactEditor } from 'slate-react';
-import { ALLOWED_IMAGE_MIME_TYPES, MAX_UNDO_STEPS } from '../../shared/limits.ts';
+import {
+  ALLOWED_IMAGE_MIME_TYPES,
+  MAX_UNDO_STEPS,
+  ORGANIC_BRANCH_PALETTE,
+} from '../../shared/limits.ts';
 import {
   sanitizeBoardDocumentLinks,
   sanitizePlainTextOrHtml,
@@ -161,6 +165,19 @@ function sanitizeClipboardMindNode(
   return cleanNode;
 }
 
+const THEME_PRESET_FILLS = new Set([
+  '#dbeafe',
+  '#dcfce7',
+  '#fef3c7',
+  '#f3e8ff',
+  '#ffe4e6',
+  '#1e3a5f',
+  '#14532d',
+  '#451a03',
+  '#3b0764',
+  '#4c0519',
+]);
+
 /**
  * Custom v2 workspace guard plugin providing local `board.renderImage`, native Unicode emoji
  * rendering, SQLite asset upload on image paste, HTML/URL sanitization, and `MAX_UNDO_STEPS` capping.
@@ -196,7 +213,18 @@ export function createLocalMindmapGuardPlugin(
       };
     };
 
-    const { apply, insertFragment, keyDown, globalPointerUp } = board;
+    const { apply, applyTheme, insertFragment, keyDown, globalPointerUp } = board;
+
+    board.applyTheme = (element) => {
+      if (PlaitMind.isMind(element)) {
+        const fill = (element as { fill?: string }).fill?.toLowerCase();
+        // Keep theme-independent template fills and borders intact across Light/Dark toggles.
+        if (fill === undefined || !THEME_PRESET_FILLS.has(fill)) {
+          return;
+        }
+      }
+      applyTheme(element);
+    };
 
     const optsBoard = board as unknown as PlaitOptionsBoard;
     if (typeof optsBoard.setPluginOptions === 'function') {
@@ -317,6 +345,31 @@ export function createLocalMindmapGuardPlugin(
           if (typeof rawImg.url !== 'string' || validateSafeImageUrl(rawImg.url) === null) {
             delete rawData.image;
             onWarning?.('Blocked remote or unsafe node image URL.');
+          }
+        }
+
+        // Preserve underline + curved branch styling when adding children under any parent whose
+        // existing children use underline shape (covers both Root in Organic and Pills in Business Hybrid).
+        if (nodeType === 'mind_child' && operation.path.length >= 2 && rawNode.shape === undefined) {
+          let cursor: { children?: Array<Record<string, unknown>>; isRoot?: boolean; branchShape?: unknown; branchColor?: unknown; fill?: unknown } | undefined =
+            board.children[operation.path[0]!] as unknown as typeof cursor;
+          for (let idx = 1; idx < operation.path.length - 1 && cursor !== undefined; idx += 1) {
+            cursor = cursor.children?.[operation.path[idx]!] as typeof cursor;
+          }
+          const underlineSibling = cursor?.children?.find((c) => c.shape === 'underline');
+          if (underlineSibling !== undefined) {
+            delete rawNode.fill;
+            delete rawNode.strokeColor;
+            rawNode.shape = 'underline';
+            if (rawNode.branchShape === undefined) {
+              rawNode.branchShape =
+                underlineSibling.branchShape ?? cursor?.branchShape ?? 'bight';
+            }
+            if (rawNode.branchColor === undefined && cursor?.children) {
+              rawNode.branchColor = cursor.isRoot
+                ? ORGANIC_BRANCH_PALETTE[cursor.children.length % ORGANIC_BRANCH_PALETTE.length]
+                : (cursor.branchColor ?? cursor.fill ?? underlineSibling.branchColor);
+            }
           }
         }
       }

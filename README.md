@@ -44,6 +44,7 @@ Starts the same Node server on `127.0.0.1:47831` with Vite mounted in middleware
 
 ## Features, Themes, Exports & Backups
 
+* **Mindmap Templates & Node Styles**: Create new boards from 8 built-in presets (`Classic Mindmap`, `Organic Flow` underline, `Vivid Capsule`, `Navy Hub & Cards`, `Concept Pastel`, `Business Hybrid`, `Logic Outline`, `Hierarchy Chart`) and customize node shape (`Box` / `Underline`), branch style (`Curve` / `Step`), and layout (`standard` / `right` / `left` / `downward`) per topic.
 * **Mindmap & Whiteboard Canvas (`schemaVersion: 2`)**: Mindmap trees (`@plait/mind`), flowchart/basic geometries, straight/curved/elbow arrow connectors, text boxes (`@plait/draw`), and smooth freehand pen strokes (`withFreehand`), plus Markdown and offline Mermaid (`flowchart`/`graph` & `mindmap`) import.
 * **Local Binary Image Assets**: Paste or attach PNG, JPEG, or WebP images (SVG uploads blocked) stored content-addressed in SQLite `/api/assets/<sha256>` with undo-safe 30-minute orphan GC and v2 backup bundling.
 * **Folders, Tags & Full-Text Search**: Organize boards into folders, tag boards, preview sanitized vector SVG thumbnails, and search titles/tags/topics instantly via SQLite `FTS5`.

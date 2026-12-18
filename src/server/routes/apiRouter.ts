@@ -15,6 +15,7 @@ import {
 import {
   BackupEnvelopeSchema,
   CreateBoardRequestSchema,
+  createStarterBoardDocument,
   CreateFolderRequestSchema,
   HealthResponseSchema,
   RenameBoardRequestSchema,
@@ -241,7 +242,12 @@ export async function handleApiRequest(
       logMeta.op = 'boards.create';
       const body = await readJsonBodyWithLimit(req, MAX_BOARD_SAVE_BYTES);
       const parsed = CreateBoardRequestSchema.parse(body);
-      const { board, changes } = ctx.repo.createBoard(parsed.title, parsed.document, {
+      const initialDoc =
+        parsed.document ??
+        (parsed.templateId !== undefined
+          ? createStarterBoardDocument(parsed.title, APP_SCHEMA_VERSION, parsed.templateId)
+          : undefined);
+      const { board, changes } = ctx.repo.createBoard(parsed.title, initialDoc, {
         folderId: parsed.folderId,
         tags: parsed.tags,
       });
