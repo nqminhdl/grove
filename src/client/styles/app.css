@@ -561,6 +561,30 @@ textarea {
   font-weight: 600;
   background-color: var(--bg-app);
   border: 1px solid var(--border-strong);
+  white-space: nowrap;
+}
+
+.shortcut-detected-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background-color: var(--accent-soft);
+  color: var(--accent);
+}
+
+.shortcut-os-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.shortcut-section-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
 }
 
 .print-export-sheet {

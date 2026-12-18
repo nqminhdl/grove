@@ -621,4 +621,57 @@ test.describe('Local Mindmap Workspace E2E', () => {
     expect(guards.pageErrors).toEqual([]);
     expect(collectedCsp).toEqual([]);
   });
+
+  test('auto-detects OS shortcuts in ShortcutModal and Toolbar tooltips', async ({ page, context }) => {
+    const guards = attachOfflineAndSecurityGuards(page);
+
+    // 1) Simulate macOS browser navigator
+    await page.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel', configurable: true });
+      Object.defineProperty(Navigator.prototype, 'userAgentData', { get: () => ({ platform: 'macOS' }), configurable: true });
+    });
+    await page.goto('/');
+    await expect(page.getByTestId('save-status-pill')).toHaveText('Saved', { timeout: 10_000 });
+    await expect(page.getByRole('button', { name: 'Undo' })).toHaveAttribute('title', 'Undo (⌘Z)');
+    await expect(page.getByRole('button', { name: 'Redo' })).toHaveAttribute('title', 'Redo (⇧⌘Z)');
+
+    await page.getByRole('button', { name: 'Keyboard Shortcuts' }).click();
+    await expect(page.getByTestId('shortcut-modal')).toBeVisible();
+    await expect(page.getByTestId('shortcut-detected-os')).toContainText('macOS');
+    await expect(page.getByTestId('shortcut-os-mac')).toHaveClass(/active/);
+    await expect(page.getByTestId('shortcut-modal')).toContainText('⌘ C / ⌘ X / ⌘ V');
+    await expect(page.getByTestId('shortcut-modal')).toContainText('Delete ⌫');
+
+    // Manual switch inside modal to preview Windows/Linux shortcuts
+    await page.getByTestId('shortcut-os-win').click();
+    await expect(page.getByTestId('shortcut-os-win')).toHaveClass(/active/);
+    await expect(page.getByTestId('shortcut-modal')).toContainText('Ctrl + C / X / V');
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
+
+    // 2) Simulate Windows navigator in a second tab
+    const winPage = await context.newPage();
+    await winPage.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'Win32', configurable: true });
+      Object.defineProperty(Navigator.prototype, 'userAgent', {
+        get: () => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+        configurable: true,
+      });
+      Object.defineProperty(Navigator.prototype, 'userAgentData', { get: () => ({ platform: 'Windows' }), configurable: true });
+    });
+    await winPage.goto('/');
+    await expect(winPage.getByTestId('save-status-pill')).toHaveText('Saved', { timeout: 10_000 });
+    await expect(winPage.getByRole('button', { name: 'Undo' })).toHaveAttribute('title', 'Undo (Ctrl+Z)');
+    await winPage.getByRole('button', { name: 'Keyboard Shortcuts' }).click();
+    await expect(winPage.getByTestId('shortcut-detected-os')).toContainText('Windows / Linux');
+    await expect(winPage.getByTestId('shortcut-os-win')).toHaveClass(/active/);
+    await expect(winPage.getByTestId('shortcut-modal')).toContainText('Delete / Backspace');
+    await winPage.close();
+
+    const collectedCsp = await page.evaluate(
+      () => (window as unknown as { __cspViolations?: string[] }).__cspViolations ?? [],
+    );
+    expect(guards.outboundRequests).toEqual([]);
+    expect(guards.pageErrors).toEqual([]);
+    expect(collectedCsp).toEqual([]);
+  });
 });

@@ -22,9 +22,10 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { useRef } from 'react';
+import { useMemo, useRef } from 'react';
 import type { ThemePreference } from '../../shared/schema.ts';
 import type { WorkspaceToolPointer } from '../editor/MindmapCanvas.tsx';
+import { detectShortcutPlatform } from '../state/platformShortcuts.ts';
 
 interface ToolbarProps {
   themePreference: ThemePreference;
@@ -79,6 +80,9 @@ export function Toolbar({
   onOpenShortcuts,
 }: ToolbarProps) {
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const shortcutPlatform = useMemo(() => detectShortcutPlatform(), []);
+  const undoTooltip = shortcutPlatform === 'mac' ? 'Undo (⌘Z)' : 'Undo (Ctrl+Z)';
+  const redoTooltip = shortcutPlatform === 'mac' ? 'Redo (⇧⌘Z)' : 'Redo (Ctrl+Shift+Z)';
 
   return (
     <div className="app-header-center" role="toolbar" aria-label="Workspace actions">
@@ -128,7 +132,7 @@ export function Toolbar({
         <button
           type="button"
           className="icon-btn"
-          title="Undo (Cmd/Ctrl+Z)"
+          title={undoTooltip}
           aria-label="Undo"
           disabled={!hasActiveBoard}
           onClick={onUndo}
@@ -138,7 +142,7 @@ export function Toolbar({
         <button
           type="button"
           className="icon-btn"
-          title="Redo (Cmd/Ctrl+Shift+Z)"
+          title={redoTooltip}
           aria-label="Redo"
           disabled={!hasActiveBoard}
           onClick={onRedo}
