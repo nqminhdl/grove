@@ -219,10 +219,13 @@ export const domTextLineMeasurer: TextLineMeasurer = {
           });
         };
 
-        for (let idx = 0; idx < value.length; idx += 1) {
+        for (let idx = 0; idx < value.length; ) {
+          const step = (value.codePointAt(idx) ?? 0) > 0xffff ? 2 : 1;
+          const charIdx = idx;
+          idx += step;
           const range = doc.createRange();
-          range.setStart(textNode, idx);
-          range.setEnd(textNode, idx + 1);
+          range.setStart(textNode, charIdx);
+          range.setEnd(textNode, Math.min(value.length, charIdx + step));
           const rects = range.getClientRects();
           const rect = rects[0];
           if (rect === undefined) {
@@ -233,8 +236,8 @@ export const domTextLineMeasurer: TextLineMeasurer = {
             lastLeft = rect.left;
             lastBottom = rect.bottom;
           } else if (Math.abs(rect.top - lastTop) > fontSize * 0.5) {
-            flushSlice(lineStart, idx, lastLeft, lastBottom);
-            lineStart = idx;
+            flushSlice(lineStart, charIdx, lastLeft, lastBottom);
+            lineStart = charIdx;
             lastTop = rect.top;
             lastLeft = rect.left;
             lastBottom = rect.bottom;
@@ -377,6 +380,11 @@ export function serializeMindmapToPureSvg(
   // Measure live <foreignObject> elements BEFORE removing clones.
   const liveForeignObjects = Array.from(liveSvg.querySelectorAll('foreignObject'));
   const clonedForeignObjects = Array.from(clonedSvg.querySelectorAll('foreignObject'));
+
+  // Never export interactive selection chrome (handles, selection borders).
+  for (const active of Array.from(clonedSvg.querySelectorAll('.element-active-host'))) {
+    active.remove();
+  }
 
   const computedRootStyle = doc.defaultView?.getComputedStyle(liveSvg) ?? null;
 

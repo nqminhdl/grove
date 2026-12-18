@@ -96,6 +96,15 @@ async function saveBlobWithPickerOrDownload(
       ) {
         return { cancelled: true };
       }
+      const errName =
+        typeof error === 'object' && error !== null && 'name' in error
+          ? String((error as { name: unknown }).name)
+          : '';
+      if (errName === 'SecurityError' || errName === 'NotAllowedError') {
+        // Picker needs a fresh user gesture; fall back to a regular download.
+        triggerBlobDownload(blob, filename);
+        return { cancelled: false };
+      }
       throw error;
     }
   }
