@@ -463,6 +463,33 @@ test.describe('Local Mindmap Workspace E2E', () => {
     await expect(page.locator('.board-host-svg .freehand-stroke-group')).toHaveCount(1);
     await expect(page.getByTestId('save-status-pill')).toHaveText('Saved', { timeout: 10_000 });
 
+    // Text Box defaults to "Text" (never Chinese "文本") and opens empty on double-click
+    await page.getByTestId('tool-text').click();
+    const textBoxX = viewportBox!.x + 80;
+    const textBoxY = viewportBox!.y + 80;
+    await page.mouse.click(textBoxX, textBoxY);
+    const createdTextBox = page.locator('.board-host-svg .plait-text-container', { hasText: 'Text' }).last();
+    await expect(createdTextBox).toBeVisible({ timeout: 5_000 });
+    expect(await page.locator('.board-host-svg').textContent()).not.toContain('文本');
+
+    const textBoxBounds = await createdTextBox.boundingBox();
+    expect(textBoxBounds).toBeTruthy();
+    await page.mouse.dblclick(
+      textBoxBounds!.x + textBoxBounds!.width / 2,
+      textBoxBounds!.y + textBoxBounds!.height / 2,
+    );
+    const editableTextBox = page.locator('.board-host-svg .plait-text-container[contenteditable="true"]').last();
+    await expect(editableTextBox).toBeVisible({ timeout: 5_000 });
+    await expect(editableTextBox).toHaveText(/^[\u200B\s]*$/);
+    await page.keyboard.type('Custom Annotation');
+    await page.mouse.click(viewportBox!.x + 20, viewportBox!.y + 20);
+    await expect(
+      page.locator('.board-host-svg .plait-text-container', { hasText: 'Custom Annotation' }),
+    ).toBeVisible({ timeout: 5_000 });
+    await expect(
+      page.locator('.board-host-svg .plait-text-container', { hasText: 'TextCustom Annotation' }),
+    ).toHaveCount(0);
+
     // Block unsafe SVG upload & upload valid PNG to /api/assets
     await page.getByTestId('canvas-image-file-input').setInputFiles({
       name: 'blocked.svg',

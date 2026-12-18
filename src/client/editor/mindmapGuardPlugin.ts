@@ -1,5 +1,6 @@
 import {
   BoardCreationMode,
+  getFirstTextManage,
   setCreationMode,
   WithTextPluginKey,
   type CommonImageItem,
@@ -7,10 +8,14 @@ import {
 } from '@plait/common';
 import {
   BoardTransforms,
+  getHitElementByPoint,
   getSelectedElements,
   PlaitBoard,
   PlaitPointerType,
+  toHostPoint,
+  toViewBoxPoint,
   Transforms,
+  type PlaitElement,
   type PlaitOperation,
   type PlaitOptionsBoard,
   type PlaitPlugin,
@@ -19,7 +24,7 @@ import {
 import { DrawTransforms, PlaitDrawElement } from '@plait/draw';
 import { getSelectedMindElements, MindElement as PlaitMindElementHelper, MindTransforms, PlaitMind } from '@plait/mind';
 import { LinkEditor } from '@plait/text-plugins';
-import type { Editor } from 'slate';
+import { Editor as SlateEditor, Transforms as SlateTransforms, type Editor } from 'slate';
 import type { ReactEditor } from 'slate-react';
 import {
   ALLOWED_IMAGE_MIME_TYPES,
@@ -49,6 +54,29 @@ export interface LocalWorkspacePluginOptions {
   onTriggerInsertImage?: () => void;
   onOpenShortcuts?: () => void;
 }
+
+function extractDrawTextContent(element: PlaitElement): string {
+  const textRoot = (
+    element as {
+      text?: {
+        children?: Array<{ text?: string; children?: Array<{ text?: string }> }>;
+      };
+    }
+  ).text;
+  if (!textRoot || !Array.isArray(textRoot.children)) {
+    return '';
+  }
+  return textRoot.children
+    .map((child) =>
+      Array.isArray(child.children)
+        ? child.children.map((leaf) => leaf.text ?? '').join('')
+        : (child.text ?? ''),
+    )
+    .join('')
+    .trim();
+}
+
+const PLACEHOLDER_TEXT_VALUES = new Set(['Text', '\u6587\u672c']);
 
 function isEditableDomTarget(target: EventTarget | null): boolean {
   if (typeof Element === 'undefined' || !(target instanceof Element)) {
@@ -209,6 +237,7 @@ export function createLocalMindmapGuardPlugin(
 
   return (baseBoard: PlaitBoard): PlaitBoard => {
     const board = baseBoard as PlaitBoard & {
+      getI18nValue?: (key: string) => string | null;
       renderEmoji?: (
         container: Element | DocumentFragment,
         props: { emojiItem: { name: string }; fontSize: number },
@@ -231,8 +260,56 @@ export function createLocalMindmapGuardPlugin(
       };
     };
 
-    const { apply, applyTheme, insertFragment, keyDown, globalKeyDown, globalPointerUp } = board;
+    const {
+      apply,
+      applyTheme,
+      dblClick,
+      insertFragment,
+      keyDown,
+      globalKeyDown,
+      globalPointerUp,
+    } = board;
     const handledShortcutEvents = new WeakSet<KeyboardEvent>();
+
+    board.getI18nValue = (key: string) => {
+      switch (key) {
+        case 'geometry-text':
+        case 'line-text':
+          return 'Text';
+        case 'mindCentralText':
+          return 'Central Topic';
+        case 'abstractNodeText':
+          return 'Summary';
+        default:
+          return null;
+      }
+    };
+
+    board.dblClick = (event: MouseEvent) => {
+      if (!PlaitBoard.isReadonly(board)) {
+        const point = toViewBoxPoint(board, toHostPoint(board, event.x, event.y));
+        const hitElement = getHitElementByPoint(board, point, undefined, false);
+        const shouldClearPlaceholder =
+          hitElement !== undefined &&
+          PlaitDrawElement.isText(hitElement) &&
+          PLACEHOLDER_TEXT_VALUES.has(extractDrawTextContent(hitElement));
+
+        dblClick(event);
+
+        if (shouldClearPlaceholder && hitElement !== undefined) {
+          const textManage = getFirstTextManage(hitElement);
+          const editor = textManage?.editor;
+          if (editor !== undefined && editor.children.length > 0) {
+            const start = SlateEditor.start(editor, [0]);
+            const end = SlateEditor.end(editor, [0]);
+            SlateTransforms.delete(editor, { at: { anchor: start, focus: end } });
+            SlateTransforms.select(editor, SlateEditor.start(editor, [0]));
+          }
+        }
+        return;
+      }
+      dblClick(event);
+    };
 
     board.applyTheme = (element) => {
       if (PlaitMind.isMind(element)) {
@@ -311,19 +388,28 @@ export function createLocalMindmapGuardPlugin(
     };
 
     board.globalKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.isComposing ||
+        isEditableDomTarget(event.target) ||
+        (typeof document !== 'undefined' && document.querySelector('[role="dialog"]') !== null)
+      ) {
+        return;
+      }
       if (!PlaitBoard.isReadonly(board)) {
         const selected = getSelectedElements(board);
         const firstSelected = selected[0];
-        const isSingleMindSelected =
+        const isSingleTextCapableSelected =
           selected.length === 1 &&
           firstSelected !== undefined &&
-          (PlaitMindElementHelper.isMindElement(board, firstSelected) || PlaitMind.isMind(firstSelected));
+          (PlaitMindElementHelper.isMindElement(board, firstSelected) ||
+            PlaitMind.isMind(firstSelected) ||
+            PlaitDrawElement.isGeometry(firstSelected));
         const hasOpenDialog =
           typeof document !== 'undefined' && document.querySelector('[role="dialog"]') !== null;
         const action = resolveWorkspaceShortcutAction(event, detectShortcutPlatform(), {
           isTextEditing: PlaitBoard.hasBeenTextEditing(board) || isEditableDomTarget(event.target),
           hasOpenDialog,
-          isSingleMindSelected,
+          isSingleMindSelected: isSingleTextCapableSelected,
         });
 
         if (action !== null) {
@@ -402,6 +488,13 @@ export function createLocalMindmapGuardPlugin(
             return;
           }
 
+          if (action.type === 'zoomReset') {
+            handledShortcutEvents.add(event);
+            event.preventDefault();
+            BoardTransforms.updateZoom(board, 1);
+            return;
+          }
+
           if (action.type === 'fitView') {
             handledShortcutEvents.add(event);
             event.preventDefault();
@@ -418,7 +511,12 @@ export function createLocalMindmapGuardPlugin(
       if (handledShortcutEvents.has(event)) {
         return;
       }
-      if ((event.key === 'm' || event.key === 'M') && !event.metaKey && !event.ctrlKey) {
+      if (
+        (event.key === 'm' || event.key === 'M') &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        getSelectedElements(board).length === 0
+      ) {
         return;
       }
       keyDown(event);

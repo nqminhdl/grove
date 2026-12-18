@@ -16,7 +16,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node --disable-warning=ExperimentalWarning --test ./tests/unit ./tests/integration",
     "test:e2e": "playwright test",
-    "check:licenses": "node ./scripts/checkLicenses.ts --check",
+    "check:licenses": "node --disable-warning=ExperimentalWarning ./scripts/checkLicenses.ts --check",
     "db:check": "node --disable-warning=ExperimentalWarning ./src/server/index.ts --db-check"
   },
   "dependencies": {
@@ -26,6 +26,7 @@
     "@plait-board/react-text": "0.4.0-2",
     "@plait/common": "^0.92.1",
     "@plait/core": "^0.92.1",
+    "@plait/draw": "^0.92.1",
     "@plait/layouts": "^0.92.1",
     "@plait/mind": "^0.92.1",
     "@plait/text-plugins": "^0.92.1",

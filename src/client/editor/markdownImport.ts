@@ -398,10 +398,17 @@ export function convertMarkdownToMindmap(
     elements: [normalizedRoot],
   };
 
-  const linkSanitized = sanitizeBoardDocumentLinks(
-    rawDoc as unknown as SanitizableBoardDoc,
-    options.windowLike,
-  );
+  let linkSanitized: ReturnType<typeof sanitizeBoardDocumentLinks>;
+  try {
+    linkSanitized = sanitizeBoardDocumentLinks(
+      rawDoc as unknown as SanitizableBoardDoc,
+      options.windowLike,
+    );
+  } catch (err) {
+    throw new MarkdownImportError(
+      err instanceof Error ? err.message : 'Imported Markdown violates mindmap structural limits.',
+    );
+  }
   combinedWarnings.push(...linkSanitized.warnings);
 
   const parsedDoc = BoardDocumentSchema.safeParse(linkSanitized.document);

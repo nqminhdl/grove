@@ -18,6 +18,7 @@ import {
   getSelectedMindElements,
   MindElement as MindElementHelper,
   MindTransforms,
+  PlaitMind,
   withMind,
 } from '@plait/mind';
 import { useEffect, useMemo, useRef, type MutableRefObject } from 'react';
@@ -301,7 +302,9 @@ function BoardControllerBridge({
       },
       setLayout: (layout) => {
         const selected = getSelectedMindElements(board)[0];
-        const target = selected ?? (board.children[0] as MindElement | undefined);
+        const target =
+          selected ??
+          (board.children.find((el) => PlaitMind.isMind(el)) as MindElement | undefined);
         if (!target) {
           return;
         }
@@ -323,7 +326,9 @@ function BoardControllerBridge({
       },
       setBranchShape: (branchShape) => {
         const selected = getSelectedMindElements(board)[0];
-        const target = selected ?? (board.children[0] as MindElement | undefined);
+        const target =
+          selected ??
+          (board.children.find((el) => PlaitMind.isMind(el)) as MindElement | undefined);
         if (!target) {
           return;
         }
@@ -481,7 +486,7 @@ function BoardControllerBridge({
 
         const targetEl =
           (targetNodeId !== null ? findMindTarget(board.children) : null) ??
-          (board.children[0] as unknown as MindElement | undefined) ??
+          (board.children.find((el) => PlaitMind.isMind(el)) as unknown as MindElement | undefined) ??
           null;
         if (targetEl === null) {
           return;
@@ -661,6 +666,8 @@ export function MindmapCanvas({
           const parsed = BoardDocumentSchema.safeParse(candidate);
           if (parsed.success) {
             onDocumentChange(parsed.data);
+          } else {
+            onWarning('Latest edit could not be saved because it is invalid.');
           }
         }}
       >

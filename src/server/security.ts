@@ -54,17 +54,23 @@ export function buildContentSecurityPolicy(isDev: boolean, boundPort: number): s
   ].join('; ');
 }
 
+export function buildAllowedHosts(boundPort: number): string[] {
+  const withPort = `127.0.0.1:${boundPort}`;
+  return boundPort === 80 ? [withPort, '127.0.0.1'] : [withPort];
+}
+
 /**
  * Enforces exact loopback `Host: 127.0.0.1:<port>` on every HTTP request, rejecting `localhost`,
- * bare `127.0.0.1`, wildcard hosts, and remote origins with `403 Forbidden`.
+ * bare `127.0.0.1` (unless port 80), wildcard hosts, and remote origins with `403 Forbidden`.
  */
 export function validateRequestHost(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   boundPort: number,
 ): boolean {
-  const expectedHost = `127.0.0.1:${boundPort}`;
-  if (req.headers.host === expectedHost) {
+  const expectedHost = boundPort === 80 ? '127.0.0.1' : `127.0.0.1:${boundPort}`;
+  const allowedHosts = buildAllowedHosts(boundPort);
+  if (req.headers.host !== undefined && allowedHosts.includes(req.headers.host)) {
     return true;
   }
 
@@ -111,13 +117,13 @@ export function validateMutationRequest(
     return { ok: true };
   }
 
-  const expectedOrigin = `http://127.0.0.1:${boundPort}`;
-  if (req.headers.origin !== expectedOrigin) {
+  const allowedOrigins = boundPort === 80 ? [`http://127.0.0.1`, `http://127.0.0.1:80`] : [`http://127.0.0.1:${boundPort}`];
+  if (req.headers.origin === undefined || !allowedOrigins.includes(req.headers.origin)) {
     return {
       ok: false,
       statusCode: 403,
       errorCode: 'FORBIDDEN_ORIGIN',
-      message: `Origin header must equal ${expectedOrigin}.`,
+      message: `Origin header must equal ${allowedOrigins[0]}.`,
     };
   }
 
@@ -190,6 +196,8 @@ function readStreamWithLimit(
       req.off('data', onData);
       req.off('end', onEnd);
       req.off('error', onError);
+      req.off('aborted', onAborted);
+      req.off('close', onClose);
     };
 
     const onData = (chunk: Buffer | string): void => {
@@ -217,6 +225,24 @@ function readStreamWithLimit(
       resolve(Buffer.concat(chunks));
     };
 
+    const onAborted = (): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      reject(new Error('Request stream aborted by client.'));
+    };
+
+    const onClose = (): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      reject(new Error('Request stream closed before completion.'));
+    };
+
     const onError = (err: Error): void => {
       if (settled) {
         return;
@@ -228,6 +254,8 @@ function readStreamWithLimit(
 
     req.on('data', onData);
     req.on('end', onEnd);
+    req.on('aborted', onAborted);
+    req.on('close', onClose);
     req.on('error', onError);
   });
 }

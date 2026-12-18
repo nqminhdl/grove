@@ -122,16 +122,21 @@ export function isSpdxExpressionPermitted(
     if (tok.type === 'lparen') {
       pos += 1;
       const val = parseOr();
-      if (tokens[pos]?.type === 'rparen') {
-        pos += 1;
+      if (tokens[pos]?.type !== 'rparen') {
+        return false;
       }
+      pos += 1;
       return val;
     }
     if (tok.type === 'id') {
       pos += 1;
-      // Handle optional `WITH <exception>`
+      // Reject unapproved `WITH <exception>` clauses unless explicit LicenseRef/standard permissive exception
       const withToken = tokens[pos];
       if (withToken?.type === 'id' && withToken.value === 'WITH') {
+        const exceptionTok = tokens[pos + 1];
+        if (exceptionTok?.type !== 'id' || !['GCC-exception-3.1', 'LLVM-exception'].includes(exceptionTok.value)) {
+          return false;
+        }
         pos += 2;
       }
       return isSingleLicenseAllowed(tok.value, packageName);

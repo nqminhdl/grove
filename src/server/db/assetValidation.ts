@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import {
+  MAX_ASSET_DIMENSION_PX,
   MAX_ASSET_UPLOAD_BYTES,
+  MAX_RASTER_TOTAL_PIXELS,
   type AllowedImageMimeType,
 } from '../../shared/limits.ts';
 
@@ -61,14 +63,24 @@ function readUint24LE(bytes: Uint8Array, offset: number): number {
   return (bytes[offset]! | (bytes[offset + 1]! << 8) | (bytes[offset + 2]! << 16)) >>> 0;
 }
 
+function isValidImageDimensions(width: number, height: number): boolean {
+  return (
+    width > 0 &&
+    height > 0 &&
+    width <= MAX_ASSET_DIMENSION_PX &&
+    height <= MAX_ASSET_DIMENSION_PX &&
+    width * height <= MAX_RASTER_TOTAL_PIXELS
+  );
+}
+
 function parsePngDimensions(bytes: Uint8Array): { width: number; height: number } {
   if (bytes.byteLength < 24 || readAscii(bytes, 12, 4) !== 'IHDR') {
     throw new InvalidImageAssetError('Corrupt PNG header: missing IHDR chunk.');
   }
   const width = readUint32BE(bytes, 16);
   const height = readUint32BE(bytes, 20);
-  if (width === 0 || height === 0 || width > 16384 || height > 16384) {
-    throw new InvalidImageAssetError('Invalid PNG image dimensions.');
+  if (!isValidImageDimensions(width, height)) {
+    throw new InvalidImageAssetError('Invalid or oversized PNG image dimensions.');
   }
   return { width, height };
 }
@@ -100,13 +112,13 @@ function parseJpegDimensions(bytes: Uint8Array): { width: number; height: number
       (marker >= 0xc5 && marker <= 0xc7) ||
       (marker >= 0xc9 && marker <= 0xcb) ||
       (marker >= 0xcd && marker <= 0xcf);
-    if (isSof && offset + 7 <= bytes.byteLength) {
+    if (isSof && segmentLength >= 8 && offset + 7 <= bytes.byteLength) {
       const height = readUint16BE(bytes, offset + 3);
       const width = readUint16BE(bytes, offset + 5);
-      if (width > 0 && height > 0 && width <= 16384 && height <= 16384) {
+      if (isValidImageDimensions(width, height)) {
         return { width, height };
       }
-      throw new InvalidImageAssetError('Invalid JPEG image dimensions.');
+      throw new InvalidImageAssetError('Invalid or oversized JPEG image dimensions.');
     }
     offset += segmentLength;
   }
@@ -114,7 +126,7 @@ function parseJpegDimensions(bytes: Uint8Array): { width: number; height: number
 }
 
 function parseWebpDimensions(bytes: Uint8Array): { width: number; height: number } {
-  if (bytes.byteLength < 30 || readAscii(bytes, 0, 4) !== 'RIFF' || readAscii(bytes, 8, 4) !== 'WEBP') {
+  if (bytes.byteLength < 25 || readAscii(bytes, 0, 4) !== 'RIFF' || readAscii(bytes, 8, 4) !== 'WEBP') {
     throw new InvalidImageAssetError('Corrupt WebP header.');
   }
   const chunkHeader = readAscii(bytes, 12, 4);
@@ -124,7 +136,7 @@ function parseWebpDimensions(bytes: Uint8Array): { width: number; height: number
     }
     const width = readUint16LE(bytes, 26) & 0x3fff;
     const height = readUint16LE(bytes, 28) & 0x3fff;
-    if (width > 0 && height > 0 && width <= 16384 && height <= 16384) {
+    if (isValidImageDimensions(width, height)) {
       return { width, height };
     }
   } else if (chunkHeader === 'VP8L' && bytes.byteLength >= 25) {
@@ -138,17 +150,17 @@ function parseWebpDimensions(bytes: Uint8Array): { width: number; height: number
     const bits = (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) >>> 0;
     const width = (bits & 0x3fff) + 1;
     const height = ((bits >>> 14) & 0x3fff) + 1;
-    if (width > 0 && height > 0 && width <= 16384 && height <= 16384) {
+    if (isValidImageDimensions(width, height)) {
       return { width, height };
     }
   } else if (chunkHeader === 'VP8X' && bytes.byteLength >= 30) {
     const width = readUint24LE(bytes, 24) + 1;
     const height = readUint24LE(bytes, 27) + 1;
-    if (width > 0 && height > 0 && width <= 16384 && height <= 16384) {
+    if (isValidImageDimensions(width, height)) {
       return { width, height };
     }
   }
-  throw new InvalidImageAssetError('Unsupported or corrupt WebP chunk layout.');
+  throw new InvalidImageAssetError('Unsupported, corrupt, or oversized WebP chunk layout.');
 }
 
 /**

@@ -2,7 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { APP_SCHEMA_VERSION } from '../../shared/limits.ts';
-import { BoardDocumentSchema, extractDocumentSearchText } from '../../shared/schema.ts';
+import {
+  assertRawDocumentWithinBounds,
+  BoardDocumentSchema,
+  extractDocumentSearchText,
+} from '../../shared/schema.ts';
 
 type SqliteModule = typeof import('node:sqlite');
 
@@ -50,7 +54,7 @@ export interface SqliteDatabaseHandle {
   readonly dbPath: string;
   readonly pragmas: SqlitePragmaState;
   getUserVersion: () => number;
-  runDbCheck: () => DbCheckReport;
+  runDbCheck: (options?: { verifyIntegrity?: boolean }) => DbCheckReport;
   getByteSizes: () => { dbBytes: number; walBytes: number };
   checkpointAndClose: () => void;
 }
@@ -91,6 +95,10 @@ function runImmediate(db: DatabaseSync, fn: () => void): void {
 
 function initializeSchemaV2(db: DatabaseSync): void {
   runImmediate(db, () => {
+    const currentVersion = Number(readSinglePragmaValue(db, 'user_version'));
+    if (currentVersion !== 0) {
+      return;
+    }
     db.exec(`
       CREATE TABLE IF NOT EXISTS folders (
         id TEXT PRIMARY KEY,
@@ -128,7 +136,8 @@ function initializeSchemaV2(db: DatabaseSync): void {
         mime_type TEXT NOT NULL,
         byte_size INTEGER NOT NULL,
         data BLOB NOT NULL,
-        created_at INTEGER NOT NULL
+        created_at INTEGER NOT NULL,
+        orphan_since INTEGER
       ) STRICT;
 
       CREATE TABLE IF NOT EXISTS board_assets (
@@ -153,6 +162,36 @@ function initializeSchemaV2(db: DatabaseSync): void {
   });
 }
 
+function extractFallbackPlainText(raw: unknown): string {
+  const parts: string[] = [];
+  const stack: unknown[] = [raw];
+  let visited = 0;
+  while (stack.length > 0 && visited < 10000) {
+    const val = stack.pop();
+    visited += 1;
+    if (val === null || val === undefined || typeof val !== 'object') {
+      continue;
+    }
+    const obj = val as Record<string, unknown>;
+    if (typeof obj.text === 'string' && obj.text.trim().length > 0) {
+      parts.push(obj.text.trim());
+    }
+    if (Array.isArray(obj.elements)) {
+      for (let i = obj.elements.length - 1; i >= 0; i -= 1) stack.push(obj.elements[i]);
+    }
+    if (Array.isArray(obj.children)) {
+      for (let i = obj.children.length - 1; i >= 0; i -= 1) stack.push(obj.children[i]);
+    }
+    if (obj.data && typeof obj.data === 'object') {
+      stack.push(obj.data);
+    }
+    if (obj.topic && typeof obj.topic === 'object') {
+      stack.push(obj.topic);
+    }
+  }
+  return parts.join(' ');
+}
+
 async function migrateV1ToV2(
   db: DatabaseSync,
   sqlite: SqliteModule,
@@ -162,10 +201,25 @@ async function migrateV1ToV2(
     const backupsDir = path.join(path.dirname(dbPath), 'backups');
     fs.mkdirSync(backupsDir, { recursive: true });
     const backupFile = path.join(backupsDir, `pre-v2-${Date.now()}.db`);
-    await sqlite.backup(db, backupFile);
+    const tmpBackupFile = `${backupFile}.tmp`;
+    try {
+      await sqlite.backup(db, tmpBackupFile);
+      fs.renameSync(tmpBackupFile, backupFile);
+    } catch (error) {
+      fs.rmSync(tmpBackupFile, { force: true });
+      throw error;
+    }
   }
 
   runImmediate(db, () => {
+    const currentVersion = Number(readSinglePragmaValue(db, 'user_version'));
+    if (currentVersion >= APP_SCHEMA_VERSION) {
+      return;
+    }
+    if (currentVersion !== 1) {
+      throw new SchemaVersionError(currentVersion, APP_SCHEMA_VERSION);
+    }
+
     db.exec(`
       CREATE TABLE IF NOT EXISTS folders (
         id TEXT PRIMARY KEY,
@@ -179,7 +233,8 @@ async function migrateV1ToV2(
         mime_type TEXT NOT NULL,
         byte_size INTEGER NOT NULL,
         data BLOB NOT NULL,
-        created_at INTEGER NOT NULL
+        created_at INTEGER NOT NULL,
+        orphan_since INTEGER
       ) STRICT;
 
       CREATE TABLE IF NOT EXISTS board_assets (
@@ -199,6 +254,11 @@ async function migrateV1ToV2(
         content_text
       );
     `);
+
+    const assetCols = db.prepare('PRAGMA table_info(assets);').all() as Array<{ name: string }>;
+    if (!assetCols.some((c) => c.name === 'orphan_since')) {
+      db.exec('ALTER TABLE assets ADD COLUMN orphan_since INTEGER;');
+    }
 
     const cols = db.prepare('PRAGMA table_info(boards);').all() as Array<{ name: string }>;
     const existingCols = new Set(cols.map((c) => c.name));
@@ -223,10 +283,12 @@ async function migrateV1ToV2(
     for (const row of rows) {
       let contentText = '';
       try {
-        const parsed = BoardDocumentSchema.safeParse(JSON.parse(row.data_json));
-        if (parsed.success) {
-          contentText = extractDocumentSearchText(parsed.data);
-        }
+        const rawJson: unknown = JSON.parse(row.data_json);
+        assertRawDocumentWithinBounds(rawJson);
+        const parsed = BoardDocumentSchema.safeParse(rawJson);
+        contentText = parsed.success
+          ? extractDocumentSearchText(parsed.data)
+          : extractFallbackPlainText(rawJson);
       } catch {
         contentText = '';
       }
@@ -260,6 +322,10 @@ function ensureRequiredTablesExist(db: DatabaseSync): void {
       `Database has user_version = ${APP_SCHEMA_VERSION} but required tables (${missing.join(', ')}) are missing.`,
     );
   }
+  const assetCols = db.prepare('PRAGMA table_info(assets);').all() as Array<{ name: string }>;
+  if (!assetCols.some((c) => c.name === 'orphan_since')) {
+    db.exec('ALTER TABLE assets ADD COLUMN orphan_since INTEGER;');
+  }
 }
 
 /**
@@ -292,9 +358,9 @@ export async function openMindmapDatabase(dbPath: string): Promise<SqliteDatabas
   };
 
   try {
+    db.exec('PRAGMA busy_timeout = 5000;');
     db.exec('PRAGMA journal_mode = WAL;');
     db.exec('PRAGMA synchronous = NORMAL;');
-    db.exec('PRAGMA busy_timeout = 5000;');
     db.exec('PRAGMA foreign_keys = ON;');
 
     const journalModeRaw = String(readSinglePragmaValue(db, 'journal_mode')).toLowerCase();
@@ -326,7 +392,7 @@ export async function openMindmapDatabase(dbPath: string): Promise<SqliteDatabas
     };
 
     const userVersion = Number(readSinglePragmaValue(db, 'user_version'));
-    if (userVersion > APP_SCHEMA_VERSION) {
+    if (!Number.isInteger(userVersion) || userVersion < 0 || userVersion > APP_SCHEMA_VERSION) {
       throw new SchemaVersionError(userVersion, APP_SCHEMA_VERSION);
     }
 
@@ -340,11 +406,14 @@ export async function openMindmapDatabase(dbPath: string): Promise<SqliteDatabas
 
     const getUserVersion = (): number => Number(readSinglePragmaValue(db, 'user_version'));
 
-    const runDbCheck = (): DbCheckReport => {
-      const integrityRow = db.prepare('PRAGMA integrity_check;').get() as
-        | { integrity_check?: string }
-        | undefined;
-      const integrityCheck = integrityRow?.integrity_check ?? 'unknown';
+    const runDbCheck = (options: { verifyIntegrity?: boolean } = {}): DbCheckReport => {
+      let integrityCheck = 'skipped';
+      if (options.verifyIntegrity !== false) {
+        const integrityRow = db.prepare('PRAGMA integrity_check;').get() as
+          | { integrity_check?: string }
+          | undefined;
+        integrityCheck = integrityRow?.integrity_check ?? 'unknown';
+      }
       const boardsCountRow = db.prepare('SELECT COUNT(*) AS count FROM boards;').get() as
         | { count: number | bigint }
         | undefined;

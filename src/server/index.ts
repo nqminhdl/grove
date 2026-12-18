@@ -16,7 +16,11 @@ import {
 } from './db/sqlite.ts';
 import { logStderr } from './logger.ts';
 import { handleApiRequest } from './routes/apiRouter.ts';
-import { emitSecurityHeaders, validateRequestHost } from './security.ts';
+import {
+  buildAllowedHosts,
+  emitSecurityHeaders,
+  validateRequestHost,
+} from './security.ts';
 
 export interface AppServerOptions {
   port: number;
@@ -49,7 +53,12 @@ const STATIC_MIME_TYPES: Record<string, string> = {
 };
 
 function resolveSafeStaticFile(distDir: string, urlPathname: string): string | null {
-  const decoded = decodeURIComponent(urlPathname);
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(urlPathname);
+  } catch {
+    return null;
+  }
   const relative = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '');
   const resolvedRoot = path.resolve(distDir);
   const candidate = path.resolve(resolvedRoot, relative);
@@ -100,6 +109,9 @@ function serveStaticFile(
   const contentType = STATIC_MIME_TYPES[ext] ?? 'application/octet-stream';
 
   emitSecurityHeaders(res, { isHtml, isDev: false, boundPort });
+  if (ext === '.svg') {
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+  }
   res.setHeader('Content-Type', contentType);
   if (!isHtml && urlPathname.startsWith('/assets/')) {
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
@@ -133,9 +145,37 @@ export async function startAppServer(options: AppServerOptions): Promise<Running
   const dbHandle = await openMindmapDatabase(options.dbPath);
   const repo = new BoardRepository(dbHandle);
 
+  // Clean up stale snapshot temp files left behind by prior crashes & run initial orphan asset sweep.
+  if (options.dbPath !== ':memory:') {
+    const dbDir = path.dirname(options.dbPath);
+    try {
+      for (const entry of fs.readdirSync(dbDir)) {
+        if (entry.startsWith('snapshot-') && entry.endsWith('.tmp.db')) {
+          fs.rmSync(path.join(dbDir, entry), { force: true });
+        }
+      }
+    } catch {
+      // Best-effort startup cleanup.
+    }
+  }
+  try {
+    repo.sweepOrphanAssets();
+  } catch {
+    // Non-fatal startup sweep.
+  }
+
   let viteClose: (() => Promise<void>) | null = null;
   let viteMiddleware: ((req: http.IncomingMessage, res: http.ServerResponse, next: () => void) => void) | null = null;
   let boundPort = options.port;
+
+  const gcTimer = setInterval(() => {
+    try {
+      repo.sweepOrphanAssets();
+    } catch {
+      // Ignore transient lock contention on periodic sweep.
+    }
+  }, 5 * 60 * 1000);
+  gcTimer.unref();
 
   const server = http.createServer((req, res) => {
     if (!validateRequestHost(req, res, boundPort)) {
@@ -152,7 +192,19 @@ export async function startAppServer(options: AppServerOptions): Promise<Running
     }
 
     if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
-      void handleApiRequest(req, res, url, { repo, dbHandle, boundPort });
+      void handleApiRequest(req, res, url, { repo, dbHandle, boundPort }).catch((err) => {
+        logStderr('error', {
+          op: 'api.unhandled',
+          errorCode: 'INTERNAL_ERROR',
+          message: err instanceof Error ? err.message : String(err),
+        });
+        if (!res.headersSent && !res.writableEnded) {
+          res.statusCode = 500;
+          res.end('Internal Server Error\n');
+        } else if (!res.destroyed) {
+          res.destroy();
+        }
+      });
       return;
     }
 
@@ -176,12 +228,26 @@ export async function startAppServer(options: AppServerOptions): Promise<Running
   });
 
   if (isDev) {
+    server.on('upgrade', (req, socket) => {
+      const allowedHosts = buildAllowedHosts(boundPort);
+      const allowedOrigin = boundPort === 80 ? 'http://127.0.0.1' : `http://127.0.0.1:${boundPort}`;
+      const originHeader = req.headers.origin;
+      if (
+        req.headers.host === undefined ||
+        !allowedHosts.includes(req.headers.host) ||
+        (originHeader !== undefined && originHeader !== allowedOrigin)
+      ) {
+        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+      }
+    });
     const vite = await import('vite');
     const viteServer = await vite.createServer({
       root: projectRoot,
       appType: 'spa',
       server: {
         middlewareMode: true,
+        cors: false,
         hmr: { server },
       },
     });
@@ -207,6 +273,7 @@ export async function startAppServer(options: AppServerOptions): Promise<Running
       });
     });
   } catch (error) {
+    clearInterval(gcTimer);
     if (viteClose !== null) {
       await viteClose();
     }
@@ -220,6 +287,7 @@ export async function startAppServer(options: AppServerOptions): Promise<Running
       return closingPromise;
     }
     closingPromise = (async () => {
+      clearInterval(gcTimer);
       if (viteClose !== null) {
         await viteClose();
       }
@@ -295,9 +363,14 @@ async function runCli(): Promise<void> {
 
     const handleSignal = (signal: string): void => {
       logStderr('info', { op: 'server.shutdown', message: `Received ${signal}` });
-      void running.close().then(() => {
-        process.exit(0);
-      });
+      void running
+        .close()
+        .then(() => {
+          process.exit(0);
+        })
+        .catch(() => {
+          process.exit(1);
+        });
     };
 
     process.once('SIGINT', () => handleSignal('SIGINT'));

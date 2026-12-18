@@ -17,6 +17,7 @@ import {
   CreateBoardRequestSchema,
   createStarterBoardDocument,
   CreateFolderRequestSchema,
+  DocumentBoundsError,
   HealthResponseSchema,
   RenameBoardRequestSchema,
   RenameFolderRequestSchema,
@@ -25,7 +26,7 @@ import {
   UpdateThemeRequestSchema,
 } from '../../shared/schema.ts';
 import { InvalidImageAssetError } from '../db/assetValidation.ts';
-import type { BoardRepository } from '../db/boardRepository.ts';
+import { StoredBoardCorruptError, type BoardRepository } from '../db/boardRepository.ts';
 import type { SqliteDatabaseHandle } from '../db/sqlite.ts';
 import { logStderr, type RedactedLogFields } from '../logger.ts';
 import {
@@ -42,15 +43,41 @@ interface ApiContext {
   boundPort: number;
 }
 
+class BadUrlEncodingError extends Error {
+  constructor() {
+    super('Malformed percent-encoded URL parameter.');
+    this.name = 'BadUrlEncodingError';
+  }
+}
+
+function safeDecodeParam(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new BadUrlEncodingError();
+  }
+}
+
 function sendJson(
   res: http.ServerResponse,
   statusCode: number,
   payload: unknown,
   extraHeaders?: Record<string, string>,
 ): void {
+  if (res.headersSent || res.writableEnded) {
+    if (!res.destroyed) {
+      res.destroy();
+    }
+    return;
+  }
   res.statusCode = statusCode;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  if (statusCode === 413) {
+    res.setHeader('Connection', 'close');
+  }
   if (extraHeaders !== undefined) {
     for (const [k, v] of Object.entries(extraHeaders)) {
       res.setHeader(k, v);
@@ -116,7 +143,7 @@ export async function handleApiRequest(
 
     if (method === 'GET' && pathname === '/api/health') {
       logMeta.op = 'health';
-      const checkReport = ctx.dbHandle.runDbCheck();
+      const checkReport = ctx.dbHandle.runDbCheck({ verifyIntegrity: false });
       const payload = HealthResponseSchema.parse({
         ok: true,
         nodeVersion: process.version,
@@ -144,7 +171,7 @@ export async function handleApiRequest(
     const assetMatch = /^\/api\/assets\/([^/]+)$/.exec(pathname);
     if (assetMatch !== null && (method === 'GET' || method === 'HEAD')) {
       logMeta.op = 'assets.get';
-      const assetId = decodeURIComponent(assetMatch[1] ?? '');
+      const assetId = safeDecodeParam(assetMatch[1] ?? '');
       const asset = ctx.repo.getImageAsset(assetId);
       if (asset === null) {
         logMeta.errorCode = 'ASSET_NOT_FOUND';
@@ -183,7 +210,7 @@ export async function handleApiRequest(
 
     const folderMatch = /^\/api\/folders\/([^/]+)$/.exec(pathname);
     if (folderMatch !== null) {
-      const folderId = decodeURIComponent(folderMatch[1] ?? '');
+      const folderId = safeDecodeParam(folderMatch[1] ?? '');
       if (method === 'PATCH') {
         logMeta.op = 'folders.rename';
         const body = await readJsonBodyWithLimit(req, MAX_SETTINGS_BYTES);
@@ -259,7 +286,7 @@ export async function handleApiRequest(
 
     const titleMatch = /^\/api\/boards\/([^/]+)\/title$/.exec(pathname);
     if (titleMatch !== null && method === 'PATCH') {
-      const boardId = decodeURIComponent(titleMatch[1] ?? '');
+      const boardId = safeDecodeParam(titleMatch[1] ?? '');
       logMeta.op = 'boards.rename';
       logMeta.boardId = boardId;
       const body = await readJsonBodyWithLimit(req, MAX_SETTINGS_BYTES);
@@ -292,7 +319,7 @@ export async function handleApiRequest(
 
     const metaMatch = /^\/api\/boards\/([^/]+)\/meta$/.exec(pathname);
     if (metaMatch !== null && method === 'PATCH') {
-      const boardId = decodeURIComponent(metaMatch[1] ?? '');
+      const boardId = safeDecodeParam(metaMatch[1] ?? '');
       logMeta.op = 'boards.meta';
       logMeta.boardId = boardId;
       const body = await readJsonBodyWithLimit(req, MAX_SETTINGS_BYTES);
@@ -328,7 +355,7 @@ export async function handleApiRequest(
 
     const boardMatch = /^\/api\/boards\/([^/]+)$/.exec(pathname);
     if (boardMatch !== null) {
-      const boardId = decodeURIComponent(boardMatch[1] ?? '');
+      const boardId = safeDecodeParam(boardMatch[1] ?? '');
       logMeta.boardId = boardId;
 
       if (method === 'GET') {
@@ -464,17 +491,24 @@ export async function handleApiRequest(
 
       try {
         await ctx.repo.createSnapshotBackup(tempPath);
+        try {
+          await fs.promises.chmod(tempPath, 0o600);
+        } catch {
+          // Best-effort permission hardening.
+        }
 
         res.statusCode = 200;
         res.setHeader('Content-Type', 'application/vnd.sqlite3');
         res.setHeader('Content-Disposition', 'attachment; filename="mindmaps-snapshot.db"');
         res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
 
         await new Promise<void>((resolve, reject) => {
           const stream = fs.createReadStream(tempPath);
           let finished = false;
           const cleanupStream = (): void => {
             res.off('close', onResClose);
+            res.off('error', onResError);
           };
           const onResClose = (): void => {
             if (!finished) {
@@ -484,7 +518,16 @@ export async function handleApiRequest(
               resolve();
             }
           };
+          const onResError = (err: Error): void => {
+            if (!finished) {
+              stream.destroy();
+              finished = true;
+              cleanupStream();
+              reject(err);
+            }
+          };
           res.on('close', onResClose);
+          res.on('error', onResError);
           stream.on('error', (err) => {
             if (!finished) {
               finished = true;
@@ -520,9 +563,24 @@ export async function handleApiRequest(
       sendError(res, 413, 'PAYLOAD_TOO_LARGE', error.message, requestId);
       return;
     }
-    if (error instanceof InvalidJsonError || error instanceof InvalidImageAssetError) {
-      logMeta.errorCode = error instanceof InvalidImageAssetError ? 'INVALID_IMAGE_ASSET' : 'INVALID_JSON';
+    if (error instanceof InvalidJsonError || error instanceof InvalidImageAssetError || error instanceof BadUrlEncodingError) {
+      logMeta.errorCode =
+        error instanceof InvalidImageAssetError
+          ? 'INVALID_IMAGE_ASSET'
+          : error instanceof BadUrlEncodingError
+            ? 'BAD_REQUEST'
+            : 'INVALID_JSON';
       sendError(res, 400, logMeta.errorCode, error.message, requestId);
+      return;
+    }
+    if (error instanceof DocumentBoundsError) {
+      logMeta.errorCode = 'VALIDATION_ERROR';
+      sendError(res, 400, 'VALIDATION_ERROR', error.message, requestId);
+      return;
+    }
+    if (error instanceof StoredBoardCorruptError) {
+      logMeta.errorCode = 'INTERNAL_ERROR';
+      sendError(res, 500, 'INTERNAL_ERROR', 'Stored board record could not be validated.', requestId);
       return;
     }
     if (error instanceof ZodError) {

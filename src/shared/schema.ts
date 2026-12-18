@@ -2,11 +2,14 @@ import { z } from 'zod';
 import {
   ALLOWED_IMAGE_MIME_TYPES,
   APP_SCHEMA_VERSION,
+  MAX_ASSET_DIMENSION_PX,
   MAX_FREEHAND_POINTS,
   MAX_NODE_TOPIC_CHARS,
   MAX_NODES_PER_BOARD,
+  MAX_THUMBNAIL_SVG_BYTES,
   MAX_TREE_DEPTH,
   MINDMAP_TEMPLATE_IDS,
+  SHA256_HEX_RE,
   type MindmapTemplateId,
 } from './limits.ts';
 import {
@@ -69,7 +72,7 @@ export const SlateTextNodeSchema = z.strictObject({
   strike: z.boolean().optional(),
   code: z.boolean().optional(),
   color: SafeCssColorSchema.optional(),
-  'font-size': z.string().max(32).optional(),
+  'font-size': z.union([z.string().max(32), z.number().finite().positive().max(256)]).optional(),
 });
 
 export type SlateTextNode = z.infer<typeof SlateTextNodeSchema>;
@@ -77,7 +80,7 @@ export type SlateTextNode = z.infer<typeof SlateTextNodeSchema>;
 export const SlateLinkNodeSchema = z.strictObject({
   type: z.literal('link'),
   url: SafeHttpUrlSchema,
-  children: z.array(SlateTextNodeSchema).min(1),
+  children: z.array(SlateTextNodeSchema).min(1).max(256),
 });
 
 export type SlateLinkNode = z.infer<typeof SlateLinkNodeSchema>;
@@ -86,15 +89,15 @@ export const SlateParagraphNodeSchema = z.strictObject({
   type: z.literal('paragraph').optional(),
   align: z.enum(['left', 'center', 'right']).optional(),
   direction: z.enum(['horizontal', 'vertical']).optional(),
-  children: z.array(z.union([SlateTextNodeSchema, SlateLinkNodeSchema])).min(1),
+  children: z.array(z.union([SlateTextNodeSchema, SlateLinkNodeSchema])).min(1).max(256),
 });
 
 export type SlateParagraphNode = z.infer<typeof SlateParagraphNodeSchema>;
 
 export const CommonImageItemSchema = z.strictObject({
   url: SafeImageUrlSchema,
-  width: z.number().finite().positive().max(16384),
-  height: z.number().finite().positive().max(16384),
+  width: z.number().finite().positive().max(MAX_ASSET_DIMENSION_PX),
+  height: z.number().finite().positive().max(MAX_ASSET_DIMENSION_PX),
 });
 
 export type CommonImageItem = z.infer<typeof CommonImageItemSchema>;
@@ -361,8 +364,8 @@ export const DrawTableElementSchema: z.ZodType<DrawTableElement> = z.object({
   id: z.string().min(1).max(128),
   type: z.enum(['table', 'swimlane']),
   points: z.array(PointSchema).min(2).max(8),
-  rows: z.array(z.object({ id: z.string().min(1).max(128), height: z.number().finite().positive().optional() })),
-  columns: z.array(z.object({ id: z.string().min(1).max(128), width: z.number().finite().positive().optional() })),
+  rows: z.array(z.object({ id: z.string().min(1).max(128), height: z.number().finite().positive().optional() })).max(200),
+  columns: z.array(z.object({ id: z.string().min(1).max(128), width: z.number().finite().positive().optional() })).max(200),
   cells: z.array(
     z.object({
       id: z.string().min(1).max(128),
@@ -373,7 +376,7 @@ export const DrawTableElementSchema: z.ZodType<DrawTableElement> = z.object({
       text: SlateParagraphNodeSchema.optional(),
       fill: SafeCssColorSchema.optional(),
     }),
-  ),
+  ).max(4000),
   shape: z.string().min(1).max(64).optional(),
   header: z.boolean().optional(),
   groupId: z.string().min(1).max(128).optional(),
@@ -458,6 +461,57 @@ export interface TreeMetrics {
   maxTopicChars: number;
 }
 
+export class DocumentBoundsError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DocumentBoundsError';
+  }
+}
+
+/**
+ * Iterative structural pre-check guarding recursive schemas (`z.lazy`) against call-stack
+ * exhaustion (`RangeError`) on pathologically nested `children` trees.
+ */
+export function assertRawDocumentWithinBounds(raw: unknown): void {
+  if (raw === null || typeof raw !== 'object') {
+    return;
+  }
+  const elements = (raw as { elements?: unknown }).elements;
+  if (!Array.isArray(elements)) {
+    return;
+  }
+  let visited = 0;
+  const seen = new Set<object>();
+  const stack: Array<{ node: unknown; depth: number }> = [];
+  for (let i = elements.length - 1; i >= 0; i -= 1) {
+    stack.push({ node: elements[i], depth: 1 });
+  }
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    const val = current.node;
+    if (val === null || typeof val !== 'object') {
+      continue;
+    }
+    if (seen.has(val)) {
+      throw new DocumentBoundsError('Cycle detected in board element tree.');
+    }
+    seen.add(val);
+    visited += 1;
+    if (visited > MAX_NODES_PER_BOARD * 2) {
+      throw new DocumentBoundsError(`Board element count exceeds ${MAX_NODES_PER_BOARD} limit.`);
+    }
+    if (current.depth > MAX_TREE_DEPTH) {
+      throw new DocumentBoundsError(`Tree nesting depth exceeds ${MAX_TREE_DEPTH} levels.`);
+    }
+    const children = (val as { children?: unknown }).children;
+    if (Array.isArray(children)) {
+      for (let i = children.length - 1; i >= 0; i -= 1) {
+        stack.push({ node: children[i], depth: current.depth + 1 });
+      }
+    }
+  }
+}
+
 /**
  * Validates acyclic tree/board invariants, unique IDs across all canvas elements,
  * total node/element count, nesting depth, and topic length bounds without stack blowups.
@@ -499,8 +553,17 @@ export function validateMindTreeInvariants(
     return null;
   };
 
+  let mindRootCount = 0;
+
   for (const top of elements) {
     if (isMindCanvasElement(top)) {
+      mindRootCount += 1;
+      if (mindRootCount > 1) {
+        return {
+          ok: false,
+          message: 'Board can contain at most one root mindmap tree.',
+        };
+      }
       if (top.isRoot !== true || (top.type !== 'mindmap' && top.type !== 'mind')) {
         return {
           ok: false,
@@ -735,7 +798,7 @@ export const BoardTagsArraySchema = z.array(BoardTagSchema).max(20);
 
 export const SafeThumbnailSvgSchema = z
   .string()
-  .max(128 * 1024)
+  .max(MAX_THUMBNAIL_SVG_BYTES)
   .transform((value, ctx) => {
     const clean = sanitizeThumbnailSvg(value);
     if (clean === null) {
@@ -796,9 +859,15 @@ export const BackupBoardEntrySchema = z.strictObject({
 export type BackupBoardEntry = z.infer<typeof BackupBoardEntrySchema>;
 
 export const BackupAssetEntrySchema = z.strictObject({
-  id: z.string().regex(/^[0-9a-f]{64}$/i),
+  id: z.string().regex(SHA256_HEX_RE),
   mimeType: z.enum(ALLOWED_IMAGE_MIME_TYPES),
-  dataBase64: z.string().min(1),
+  dataBase64: z
+    .string()
+    .trim()
+    .min(1)
+    .regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4})$/, {
+      message: 'Asset payload must be valid base64.',
+    }),
 });
 
 export type BackupAssetEntry = z.infer<typeof BackupAssetEntrySchema>;

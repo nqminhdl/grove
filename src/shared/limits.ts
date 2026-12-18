@@ -43,6 +43,15 @@ export const MAX_FREEHAND_POINTS = 10000;
 /** Maximum in-memory operational undo stack depth per board session. */
 export const MAX_UNDO_STEPS = 100;
 
+/** Maximum width or height (px) permitted for uploaded binary image assets. */
+export const MAX_ASSET_DIMENSION_PX = 16384;
+
+/** Maximum byte size for sanitized lightweight thumbnail SVGs. */
+export const MAX_THUMBNAIL_SVG_BYTES = 128 * 1024;
+
+/** Canonical lowercase 64-char SHA-256 hex digest format. */
+export const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+
 /** Grace period (ms) before GC sweeps unreferenced binary assets so undo/redo stays safe. */
 export const ASSET_ORPHAN_GRACE_MS = 30 * 60 * 1000;
 

@@ -1,4 +1,9 @@
 import createDOMPurify from 'dompurify';
+import {
+  MAX_NODES_PER_BOARD,
+  MAX_THUMBNAIL_SVG_BYTES,
+  MAX_TREE_DEPTH,
+} from './limits.ts';
 
 export interface SanitizeResult {
   text: string;
@@ -107,32 +112,176 @@ export function validateSafeCssColor(rawColor: string): string | null {
   return null;
 }
 
+const THUMBNAIL_ALLOWED_GLOBAL_ATTRS = new Set(['fill', 'stroke', 'stroke-width', 'stroke-linecap', 'opacity']);
+const THUMBNAIL_ALLOWED_TAGS: Readonly<Record<string, ReadonlySet<string>>> = {
+  svg: new Set(['xmlns', 'viewBox', 'width', 'height']),
+  g: THUMBNAIL_ALLOWED_GLOBAL_ATTRS,
+  rect: new Set(['x', 'y', 'width', 'height', 'rx', 'ry', ...THUMBNAIL_ALLOWED_GLOBAL_ATTRS]),
+  line: new Set(['x1', 'y1', 'x2', 'y2', ...THUMBNAIL_ALLOWED_GLOBAL_ATTRS]),
+  path: new Set(['d', ...THUMBNAIL_ALLOWED_GLOBAL_ATTRS]),
+  circle: new Set(['cx', 'cy', 'r', ...THUMBNAIL_ALLOWED_GLOBAL_ATTRS]),
+  ellipse: new Set(['cx', 'cy', 'rx', 'ry', ...THUMBNAIL_ALLOWED_GLOBAL_ATTRS]),
+  polyline: new Set(['points', ...THUMBNAIL_ALLOWED_GLOBAL_ATTRS]),
+  polygon: new Set(['points', ...THUMBNAIL_ALLOWED_GLOBAL_ATTRS]),
+};
+const THUMBNAIL_NUMERIC_ATTRS = new Set([
+  'x',
+  'y',
+  'x1',
+  'y1',
+  'x2',
+  'y2',
+  'cx',
+  'cy',
+  'r',
+  'rx',
+  'ry',
+  'width',
+  'height',
+  'stroke-width',
+  'opacity',
+]);
+
+function isValidThumbnailColorAttr(value: string): boolean {
+  return value === 'none' || value === 'transparent' || /^#[0-9a-fA-F]{3,8}$/.test(value);
+}
+
+function isValidThumbnailAttr(tag: string, name: string, value: string): boolean {
+  if (tag === 'svg' && name === 'xmlns') {
+    return value === 'http://www.w3.org/2000/svg';
+  }
+  if (name === 'viewBox') {
+    return /^-?\d+(?:\.\d+)?(?:\s+-?\d+(?:\.\d+)?){3}$/.test(value);
+  }
+  if (THUMBNAIL_NUMERIC_ATTRS.has(name)) {
+    return /^-?\d+(?:\.\d+)?$/.test(value) && Number.isFinite(Number(value));
+  }
+  if (name === 'fill' || name === 'stroke') {
+    return isValidThumbnailColorAttr(value);
+  }
+  if (name === 'stroke-linecap') {
+    return value === 'butt' || value === 'round' || value === 'square';
+  }
+  if (name === 'd') {
+    return value.length <= 16384 && /^[MmLlHhVvCcSsQqTtAaZz0-9.,\s+-]+$/.test(value);
+  }
+  if (name === 'points') {
+    return value.length <= 16384 && /^[0-9.,\s+-]+$/.test(value);
+  }
+  return false;
+}
+
 /**
- * Validates lightweight cached thumbnail `<svg>` strings so they cannot embed scripts,
- * event handlers, `<foreignObject>`, `<image href="https://...">`, or external `url(...)`.
+ * Strictly validates lightweight geometric thumbnail `<svg>` strings using an explicit tag and
+ * attribute allowlist (no XML entities, no prefixes, no CSS `<style>` / `style=`, no scripts/links).
  */
 export function sanitizeThumbnailSvg(rawSvg: string | null | undefined): string | null {
   if (typeof rawSvg !== 'string') {
     return null;
   }
   const trimmed = rawSvg.trim();
-  if (trimmed.length === 0 || trimmed.length > 128 * 1024) {
+  if (trimmed.length === 0 || trimmed.length > MAX_THUMBNAIL_SVG_BYTES) {
+    return null;
+  }
+  // Reject entity references, processing instructions, comments, and DOCTYPE declarations.
+  if (trimmed.includes('&') || trimmed.includes('<?') || trimmed.includes('<!')) {
     return null;
   }
   if (!trimmed.startsWith('<svg') || !trimmed.endsWith('</svg>')) {
     return null;
   }
-  const withoutSafeXmlns = trimmed.replace(/\s+xmlns="http:\/\/www\.w3\.org\/2000\/svg"/g, '');
-  if (
-    /<(script|foreignObject|iframe|object|embed|style|image|use|a)\b/i.test(trimmed) ||
-    /\bon[a-z]+\s*=/i.test(trimmed) ||
-    /(?:javascript|vbscript|data):/i.test(trimmed) ||
-    /\burl\s*\(/i.test(trimmed) ||
-    /https?:\/\//i.test(withoutSafeXmlns)
-  ) {
-    return null;
+
+  const stack: string[] = [];
+  let cursor = 0;
+  let elementCount = 0;
+
+  while (cursor < trimmed.length) {
+    const lt = trimmed.indexOf('<', cursor);
+    if (lt === -1) {
+      return null;
+    }
+    // Disallow arbitrary non-whitespace text content inside vector thumbnails.
+    if (trimmed.slice(cursor, lt).trim().length > 0) {
+      return null;
+    }
+    const gt = trimmed.indexOf('>', lt + 1);
+    if (gt === -1) {
+      return null;
+    }
+
+    const inner = trimmed.slice(lt + 1, gt).trim();
+    cursor = gt + 1;
+    if (inner.length === 0 || inner.includes('<')) {
+      return null;
+    }
+
+    if (inner.startsWith('/')) {
+      const closingTag = inner.slice(1).trim();
+      if (!/^[a-zA-Z]+$/.test(closingTag) || stack.pop() !== closingTag) {
+        return null;
+      }
+      if (stack.length === 0 && cursor < trimmed.length) {
+        return null;
+      }
+      continue;
+    }
+
+    const selfClosing = inner.endsWith('/');
+    const body = selfClosing ? inner.slice(0, -1).trimEnd() : inner;
+    const tagMatch = /^([a-zA-Z]+)(?:\s+([\s\S]*))?$/.exec(body);
+    if (tagMatch === null) {
+      return null;
+    }
+    const tagName = tagMatch[1]!;
+    const allowedAttrs = THUMBNAIL_ALLOWED_TAGS[tagName];
+    if (allowedAttrs === undefined) {
+      return null;
+    }
+    if (elementCount === 0 && (tagName !== 'svg' || selfClosing)) {
+      return null;
+    }
+    if (elementCount > 0 && tagName === 'svg') {
+      return null;
+    }
+
+    elementCount += 1;
+    if (elementCount > 512) {
+      return null;
+    }
+
+    const attrSource = tagMatch[2] ?? '';
+    if (attrSource.length > 0) {
+      let attrPos = 0;
+      const seenAttrs = new Set<string>();
+      const attrRe = /\s*([a-zA-Z][a-zA-Z0-9-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/y;
+      while (attrPos < attrSource.length) {
+        if (/^\s*$/.test(attrSource.slice(attrPos))) {
+          break;
+        }
+        attrRe.lastIndex = attrPos;
+        const m = attrRe.exec(attrSource);
+        if (m === null) {
+          return null;
+        }
+        const attrName = m[1]!;
+        const attrVal = m[2] ?? m[3] ?? '';
+        if (seenAttrs.has(attrName) || !allowedAttrs.has(attrName) || !isValidThumbnailAttr(tagName, attrName, attrVal)) {
+          return null;
+        }
+        seenAttrs.add(attrName);
+        attrPos = attrRe.lastIndex;
+      }
+    }
+
+    if (!selfClosing) {
+      stack.push(tagName);
+      if (stack.length > 16) {
+        return null;
+      }
+    }
   }
-  return trimmed;
+
+  return stack.length === 0 && elementCount >= 1 ? trimmed : null;
 }
 
 function getDOMPurifyInstance(
@@ -306,24 +455,33 @@ export interface SanitizableBoardDoc {
   elements: Array<SanitizableMindNode | SanitizableCanvasElement>;
 }
 
-function sanitizeTopicParagraph(
+function stripControlCharsOnly(input: string): string {
+  let out = '';
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i);
+    if (code >= 0x20 || code === 0x09 || code === 0x0a || code === 0x0d) {
+      if (code !== 0x7f) {
+        out += input[i]!;
+      }
+    }
+  }
+  return out;
+}
+
+function sanitizeTopicParagraphUrls(
   topic: SanitizableTopic,
   contextId: string,
   warnings: string[],
-  windowLike?: DOMPurifyWindow,
 ): SanitizableTopic {
   const nextTopicChildren: Array<SanitizableTextLeaf | SanitizableLinkNode> = [];
 
   for (const child of topic.children) {
     if (isLinkTopicChild(child)) {
       const safeUrl = validateSafeHttpUrl(child.url);
-      const sanitizedLeaves = child.children.map((leaf) => {
-        const res = sanitizePlainTextOrHtml(leaf.text, windowLike);
-        if (res.warnings.length > 0) {
-          warnings.push(...res.warnings);
-        }
-        return { ...leaf, text: res.text };
-      });
+      const sanitizedLeaves = child.children.map((leaf) => ({
+        ...leaf,
+        text: stripControlCharsOnly(leaf.text),
+      }));
 
       if (safeUrl === null) {
         warnings.push(`Removed unsafe link URL on node "${contextId}".`);
@@ -336,11 +494,7 @@ function sanitizeTopicParagraph(
         });
       }
     } else {
-      const res = sanitizePlainTextOrHtml(child.text, windowLike);
-      if (res.warnings.length > 0) {
-        warnings.push(...res.warnings);
-      }
-      nextTopicChildren.push({ ...child, text: res.text });
+      nextTopicChildren.push({ ...child, text: stripControlCharsOnly(child.text) });
     }
   }
 
@@ -351,46 +505,85 @@ function sanitizeTopicParagraph(
 }
 
 /**
- * Walks a mindmap or mixed v2 whiteboard document, strips unsafe links and external/SVG image URLs,
- * and returns the cleaned document + warnings.
+ * Walks a mindmap or mixed v2 whiteboard document iteratively (bounded to `MAX_TREE_DEPTH` and
+ * `MAX_NODES_PER_BOARD`), strips unsafe links and external/SVG image URLs while preserving
+ * arbitrary literal plain-text characters (e.g. `Array<string>`), and returns cleaned doc + warnings.
  */
 export function sanitizeBoardDocumentLinks<T extends SanitizableBoardDoc>(
   doc: T,
-  windowLike?: DOMPurifyWindow,
+  _windowLike?: DOMPurifyWindow,
 ): { document: T; warnings: string[] } {
   const warnings: string[] = [];
+  let visitedCount = 0;
 
-  const sanitizeMindNode = (node: SanitizableMindNode): SanitizableMindNode => {
-    const nextData: SanitizableMindNode['data'] = {
-      ...node.data,
-      topic: sanitizeTopicParagraph(node.data.topic, node.id, warnings, windowLike),
+  const sanitizeMindRootIterative = (root: SanitizableMindNode): SanitizableMindNode => {
+    const cloneSingleNode = (node: SanitizableMindNode): SanitizableMindNode => {
+      const nextData: SanitizableMindNode['data'] = {
+        ...node.data,
+        topic: sanitizeTopicParagraphUrls(node.data.topic, node.id, warnings),
+      };
+
+      if (node.data.link !== undefined) {
+        const safeNodeLink = validateSafeHttpUrl(node.data.link);
+        if (safeNodeLink === null) {
+          warnings.push(`Removed unsafe node.data.link on node "${node.id}".`);
+          delete nextData.link;
+        } else {
+          nextData.link = safeNodeLink;
+        }
+      }
+
+      if (node.data.image !== undefined) {
+        const safeImgUrl = validateSafeImageUrl(node.data.image.url);
+        if (safeImgUrl === null) {
+          warnings.push(`Removed unsafe or remote node.data.image on node "${node.id}".`);
+          delete nextData.image;
+        } else {
+          nextData.image = { ...node.data.image, url: safeImgUrl };
+        }
+      }
+
+      return {
+        ...node,
+        data: nextData,
+        children: [],
+      };
     };
 
-    if (node.data.link !== undefined) {
-      const safeNodeLink = validateSafeHttpUrl(node.data.link);
-      if (safeNodeLink === null) {
-        warnings.push(`Removed unsafe node.data.link on node "${node.id}".`);
-        delete nextData.link;
-      } else {
-        nextData.link = safeNodeLink;
+    const clonedRoot = cloneSingleNode(root);
+    visitedCount += 1;
+    const seen = new Set<object>([root]);
+    const stack: Array<{ src: SanitizableMindNode; dst: SanitizableMindNode; depth: number }> = [
+      { src: root, dst: clonedRoot, depth: 1 },
+    ];
+
+    while (stack.length > 0) {
+      const current = stack.pop()!;
+      if (current.depth >= MAX_TREE_DEPTH) {
+        if (current.src.children.length > 0) {
+          throw new Error(`Tree nesting depth exceeds ${MAX_TREE_DEPTH} levels.`);
+        }
+        continue;
+      }
+
+      for (const child of current.src.children) {
+        if (seen.has(child)) {
+          throw new Error(`Cycle detected in mindmap tree at node "${child.id}".`);
+        }
+        seen.add(child);
+        visitedCount += 1;
+        if (visitedCount > MAX_NODES_PER_BOARD * 2) {
+          throw new Error(`Board element count exceeds ${MAX_NODES_PER_BOARD} limit.`);
+        }
+        const clonedChild = cloneSingleNode(child);
+        current.dst.children.push(clonedChild);
+        if (Array.isArray(child.children) && child.children.length > 0) {
+          stack.push({ src: child, dst: clonedChild, depth: current.depth + 1 });
+        }
       }
     }
 
-    if (node.data.image !== undefined) {
-      const safeImgUrl = validateSafeImageUrl(node.data.image.url);
-      if (safeImgUrl === null) {
-        warnings.push(`Removed unsafe or remote node.data.image on node "${node.id}".`);
-        delete nextData.image;
-      } else {
-        nextData.image = { ...node.data.image, url: safeImgUrl };
-      }
-    }
-
-    return {
-      ...node,
-      data: nextData,
-      children: node.children.map(sanitizeMindNode),
-    };
+    return clonedRoot;
   };
 
   const nextElements: Array<SanitizableMindNode | SanitizableCanvasElement> = [];
@@ -401,8 +594,13 @@ export function sanitizeBoardDocumentLinks<T extends SanitizableBoardDoc>(
       el.data.topic !== undefined &&
       Array.isArray(el.children)
     ) {
-      nextElements.push(sanitizeMindNode(el as SanitizableMindNode));
+      nextElements.push(sanitizeMindRootIterative(el as SanitizableMindNode));
       continue;
+    }
+
+    visitedCount += 1;
+    if (visitedCount > MAX_NODES_PER_BOARD * 2) {
+      throw new Error(`Board element count exceeds ${MAX_NODES_PER_BOARD} limit.`);
     }
 
     const canvasEl = { ...el } as SanitizableCanvasElement;
@@ -416,7 +614,7 @@ export function sanitizeBoardDocumentLinks<T extends SanitizableBoardDoc>(
     }
 
     if (canvasEl.text?.children !== undefined) {
-      canvasEl.text = sanitizeTopicParagraph(canvasEl.text, canvasEl.id, warnings, windowLike);
+      canvasEl.text = sanitizeTopicParagraphUrls(canvasEl.text, canvasEl.id, warnings);
     }
 
     if (Array.isArray(canvasEl.texts)) {
@@ -424,7 +622,7 @@ export function sanitizeBoardDocumentLinks<T extends SanitizableBoardDoc>(
         entry.text?.children !== undefined
           ? {
               ...entry,
-              text: sanitizeTopicParagraph(entry.text, canvasEl.id, warnings, windowLike),
+              text: sanitizeTopicParagraphUrls(entry.text, canvasEl.id, warnings),
             }
           : entry,
       );
@@ -435,7 +633,7 @@ export function sanitizeBoardDocumentLinks<T extends SanitizableBoardDoc>(
         cell.text?.children !== undefined
           ? {
               ...cell,
-              text: sanitizeTopicParagraph(cell.text, canvasEl.id, warnings, windowLike),
+              text: sanitizeTopicParagraphUrls(cell.text, canvasEl.id, warnings),
             }
           : cell,
       );

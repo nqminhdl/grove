@@ -33,6 +33,7 @@ function rawLoopbackRequest(options: {
         method: options.method,
         path: options.path,
         headers: options.headers,
+        agent: false,
       },
       (res) => {
         const chunks: Buffer[] = [];

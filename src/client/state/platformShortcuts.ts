@@ -48,6 +48,7 @@ export type WorkspaceShortcutAction =
   | { type: 'redo' }
   | { type: 'zoomIn' }
   | { type: 'zoomOut' }
+  | { type: 'zoomReset' }
   | { type: 'fitView' }
   | { type: 'openShortcuts' }
   | { type: 'escape' };
@@ -159,6 +160,9 @@ export function resolveWorkspaceShortcutAction(
     if (event.key === '-' || event.key === '_' || event.code === 'Minus') {
       return { type: 'zoomOut' };
     }
+    if ((event.key === '0' || event.code === 'Digit0') && !event.shiftKey) {
+      return { type: 'zoomReset' };
+    }
     return null;
   }
 
@@ -233,7 +237,7 @@ export function getShortcutsForPlatform(platform: ShortcutPlatform): readonly Sh
   const del = isMac ? 'Delete ⌫' : 'Delete / Backspace';
   const undo = isMac ? '⌘ Z' : 'Ctrl + Z';
   const redo = isMac ? '⇧ ⌘ Z' : 'Ctrl + Shift + Z';
-  const fit = isMac ? '⌘ ⇧ +' : 'Ctrl + Shift +';
+  const fit = isMac ? '⌘ ⇧ +' : 'Ctrl + Shift + +';
   const zoomCombo = isMac ? '⌘ = / ⌘ - / ⌘ 0' : 'Ctrl + = / - / 0';
   const wheelNote = isMac
     ? 'Zoom in / out smoothly (or Pinch on Trackpad)'

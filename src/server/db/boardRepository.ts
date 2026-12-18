@@ -3,6 +3,7 @@ import type { SQLInputValue } from 'node:sqlite';
 import {
   APP_SCHEMA_VERSION,
   ASSET_ORPHAN_GRACE_MS,
+  SHA256_HEX_RE,
   type AllowedImageMimeType,
 } from '../../shared/limits.ts';
 import {
@@ -12,6 +13,7 @@ import {
   type SanitizableBoardDoc,
 } from '../../shared/sanitize.ts';
 import {
+  assertRawDocumentWithinBounds,
   BoardDocumentSchema,
   BoardTagsArraySchema,
   collectDocumentAssetIds,
@@ -126,9 +128,21 @@ function runInImmediateTransaction<T>(handle: SqliteDatabaseHandle, fn: () => T)
   }
 }
 
+export class StoredBoardCorruptError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StoredBoardCorruptError';
+  }
+}
+
 function parseStoredDocument(dataJson: string): BoardDocument {
   const parsedJson: unknown = JSON.parse(dataJson);
-  return BoardDocumentSchema.parse(parsedJson);
+  assertRawDocumentWithinBounds(parsedJson);
+  const parsed = BoardDocumentSchema.safeParse(parsedJson);
+  if (!parsed.success) {
+    throw new StoredBoardCorruptError(parsed.error.issues[0]?.message ?? 'Stored board document is corrupt.');
+  }
+  return parsed.data;
 }
 
 /** Escapes user search tokens into safe SQLite FTS5 prefix expressions (`"token"*`). */
@@ -214,8 +228,12 @@ export class BoardRepository {
        VALUES (?, ?, NULL)
        ON CONFLICT(board_id, asset_id) DO UPDATE SET unreferenced_since = NULL;`,
     );
+    const clearAssetOrphan = this.handle.db.prepare(
+      'UPDATE assets SET orphan_since = NULL WHERE id = ?;',
+    );
     for (const assetId of validIds) {
       upsertRef.run(boardId, assetId);
+      clearAssetOrphan.run(assetId);
     }
 
     if (validIds.length === 0) {
@@ -236,6 +254,18 @@ export class BoardRepository {
         )
         .run(now, boardId, ...validIds);
     }
+
+    this.handle.db
+      .prepare(
+        `UPDATE assets
+         SET orphan_since = COALESCE(orphan_since, ?)
+         WHERE NOT EXISTS (
+           SELECT 1 FROM board_assets
+           WHERE board_assets.asset_id = assets.id
+             AND board_assets.unreferenced_since IS NULL
+         );`,
+      )
+      .run(now);
   }
 
   listBoards(options: { folderId?: string | null; tag?: string } = {}): BoardMetadata[] {
@@ -296,6 +326,7 @@ export class BoardRepository {
   ): { board: BoardRecord; changes: number } {
     const trimmedTitle = title.trim() || 'Untitled Board';
     const rawDoc = inputDocument ?? createStarterBoardDocument(trimmedTitle, APP_SCHEMA_VERSION);
+    assertRawDocumentWithinBounds(rawDoc);
     const { document } = sanitizeBoardDocumentLinks(
       rawDoc as unknown as SanitizableBoardDoc,
     );
@@ -361,6 +392,7 @@ export class BoardRepository {
     title?: string,
     thumbnailSvg?: string | null,
   ): UpdateBoardResult {
+    assertRawDocumentWithinBounds(inputDocument);
     const { document } = sanitizeBoardDocumentLinks(
       inputDocument as unknown as SanitizableBoardDoc,
     );
@@ -469,17 +501,9 @@ export class BoardRepository {
         )
         .run(trimmedTitle, nextVersion, now, id, expectedVersion);
 
-      const fullRow = this.handle.db
-        .prepare('SELECT data_json FROM boards WHERE id = ?;')
-        .get(id) as { data_json: string };
-      const tags = parseTagsJson(existing.tags_json);
-      this.syncBoardIndexAndAssets(
-        id,
-        trimmedTitle,
-        tags,
-        parseStoredDocument(fullRow.data_json),
-        now,
-      );
+      this.handle.db
+        .prepare('UPDATE boards_fts SET title = ? WHERE board_id = ?;')
+        .run(trimmedTitle, id);
 
       return {
         status: 'updated',
@@ -547,16 +571,9 @@ export class BoardRepository {
         )
         .run(nextFolderId, nextTagsJson, nextVersion, now, id, expectedVersion);
 
-      const fullRow = this.handle.db
-        .prepare('SELECT data_json FROM boards WHERE id = ?;')
-        .get(id) as { data_json: string };
-      this.syncBoardIndexAndAssets(
-        id,
-        existing.title,
-        nextTags,
-        parseStoredDocument(fullRow.data_json),
-        now,
-      );
+      this.handle.db
+        .prepare('UPDATE boards_fts SET tags_text = ? WHERE board_id = ?;')
+        .run(nextTags.join(' '), id);
 
       return {
         status: 'updated',
@@ -573,7 +590,23 @@ export class BoardRepository {
   }
 
   deleteBoard(id: string): { deleted: boolean; changes: number } {
+    const now = Date.now();
     return runInImmediateTransaction(this.handle, () => {
+      // Preserve the 30-minute orphan grace window for assets detached by board deletion
+      // before ON DELETE CASCADE removes board_assets rows.
+      this.handle.db
+        .prepare(
+          `UPDATE assets
+           SET orphan_since = COALESCE(orphan_since, ?)
+           WHERE id IN (SELECT asset_id FROM board_assets WHERE board_id = ?)
+             AND NOT EXISTS (
+               SELECT 1 FROM board_assets other
+               WHERE other.asset_id = assets.id
+                 AND other.board_id != ?
+                 AND other.unreferenced_since IS NULL
+             );`,
+        )
+        .run(now, id, id);
       this.handle.db.prepare('DELETE FROM boards_fts WHERE board_id = ?;').run(id);
       const res = this.handle.db.prepare('DELETE FROM boards WHERE id = ?;').run(id);
       const changes = Number(res.changes);
@@ -652,6 +685,13 @@ export class BoardRepository {
       }
     }
 
+    if (options.tag !== undefined && options.tag.trim().length > 0) {
+      conditions.push(
+        'EXISTS (SELECT 1 FROM json_each(b.tags_json) WHERE lower(value) = lower(?))',
+      );
+      params.push(options.tag.trim());
+    }
+
     const rows = this.handle.db
       .prepare(
         `SELECT b.id AS board_id,
@@ -675,7 +715,7 @@ export class BoardRepository {
       snippet: string | null;
     }>;
 
-    const results = rows.map((r) => ({
+    return rows.map((r) => ({
       boardId: r.board_id,
       title: r.title,
       folderId: r.folder_id ?? null,
@@ -683,12 +723,6 @@ export class BoardRepository {
       snippet: r.snippet ?? '',
       updatedAt: Number(r.updated_at),
     }));
-
-    if (options.tag !== undefined && options.tag.trim().length > 0) {
-      const needle = options.tag.trim().toLowerCase();
-      return results.filter((item) => item.tags.some((t) => t.toLowerCase() === needle));
-    }
-    return results;
   }
 
   storeImageAsset(rawBytes: Uint8Array): AssetUploadResponse {
@@ -696,8 +730,9 @@ export class BoardRepository {
     const now = Date.now();
     this.handle.db
       .prepare(
-        `INSERT OR IGNORE INTO assets (id, mime_type, byte_size, data, created_at)
-         VALUES (?, ?, ?, ?, ?);`,
+        `INSERT INTO assets (id, mime_type, byte_size, data, created_at, orphan_since)
+         VALUES (?, ?, ?, ?, ?, NULL)
+         ON CONFLICT(id) DO UPDATE SET created_at = excluded.created_at, orphan_since = NULL;`,
       )
       .run(validated.id, validated.mimeType, validated.byteSize, validated.bytes, now);
 
@@ -718,7 +753,7 @@ export class BoardRepository {
     data: Buffer;
   } | null {
     const normalized = id.trim().toLowerCase();
-    if (!/^[0-9a-f]{64}$/.test(normalized)) {
+    if (!SHA256_HEX_RE.test(normalized)) {
       return null;
     }
     const row = this.handle.db
@@ -744,7 +779,7 @@ export class BoardRepository {
       const res = this.handle.db
         .prepare(
           `DELETE FROM assets
-           WHERE created_at <= ?
+           WHERE COALESCE(orphan_since, created_at) <= ?
              AND id NOT IN (SELECT DISTINCT asset_id FROM board_assets);`,
         )
         .run(cutoff);
@@ -854,8 +889,9 @@ export class BoardRepository {
         const validated = validateBinaryImageAsset(bytes);
         this.handle.db
           .prepare(
-            `INSERT OR IGNORE INTO assets (id, mime_type, byte_size, data, created_at)
-             VALUES (?, ?, ?, ?, ?);`,
+            `INSERT INTO assets (id, mime_type, byte_size, data, created_at, orphan_since)
+             VALUES (?, ?, ?, ?, ?, NULL)
+             ON CONFLICT(id) DO UPDATE SET created_at = excluded.created_at, orphan_since = NULL;`,
           )
           .run(validated.id, validated.mimeType, validated.byteSize, validated.bytes, now);
         assetIdMap.set(assetEntry.id.toLowerCase(), validated.id);
@@ -877,6 +913,7 @@ export class BoardRepository {
 
       for (const entry of envelope.boards) {
         const remappedDoc = rewriteAssetUrlsInDocument(entry.document, assetIdMap);
+        assertRawDocumentWithinBounds(remappedDoc);
         const sanitized = sanitizeBoardDocumentLinks(
           remappedDoc as unknown as SanitizableBoardDoc,
         );
