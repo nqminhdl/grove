@@ -37,10 +37,12 @@ export function parseNodeSemver(versionString: string): NodeSemver {
 
 export function assertSupportedNodeVersion(versionString: string = process.versions.node): void {
   const parsed = parseNodeSemver(versionString);
-  const supported = parsed.major > 22 || (parsed.major === 22 && parsed.minor >= 18);
+  const supported =
+    parsed.major > 26 ||
+    (parsed.major === 26 && (parsed.minor > 15 || (parsed.minor === 15 && parsed.patch >= 1)));
   if (!supported) {
     throw new CliConfigError(
-      `Unsupported Node.js version ${versionString}. Node.js >=22.18.0 is required for built-in node:sqlite and native TypeScript execution. Upgrade Node.js (see .nvmrc) and retry.`,
+      `Unsupported Node.js version ${versionString}. Node.js >=26.15.1 is required for built-in node:sqlite and native TypeScript execution. Upgrade Node.js (see .nvmrc) and retry.`,
     );
   }
 }
