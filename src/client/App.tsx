@@ -225,7 +225,7 @@ export function App() {
     <div className="app-shell">
       <header className="app-header">
         <div className="app-header-left">
-          <div className="app-brand">Local Workspace</div>
+          <div className="app-brand">Grove</div>
           {session.activeBoard !== null && (
             <span className="board-title-badge" title={session.activeBoard.title}>
               {session.activeBoard.title}

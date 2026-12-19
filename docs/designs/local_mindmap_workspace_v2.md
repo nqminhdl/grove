@@ -1,4 +1,4 @@
-# Local Mindmap Workspace — v2 Architecture & Implementation Design
+# Grove — v2 Architecture & Implementation Design
 
 > **Supersedes / Extends:** [local_mindmap_workspace.md](./local_mindmap_workspace.md) (v1 baseline) and closes all audit gaps logged in [../../2026-12-18_DRIFT_REPORT.md](../../2026-12-18_DRIFT_REPORT.md).
 

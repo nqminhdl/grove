@@ -1,5 +1,5 @@
 {
-  "name": "local-mindmap-workspace",
+  "name": "grove",
   "version": "0.1.0",
   "private": true,
   "description": "Single-user local mindmap workspace powered by Plait, React, and Node.js SQLite",

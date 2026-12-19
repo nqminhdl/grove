@@ -358,7 +358,7 @@ async function runCli(): Promise<void> {
       message: `Listening on ${running.listenUrl}`,
     });
     process.stdout.write(
-      `Local Mindmap Workspace running at ${running.listenUrl}\nDatabase: ${cli.dbPath}\nNode.js: ${process.version}\n`,
+      `Grove running at ${running.listenUrl}\nDatabase: ${cli.dbPath}\nNode.js: ${process.version}\n`,
     );
 
     const handleSignal = (signal: string): void => {

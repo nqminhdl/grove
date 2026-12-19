@@ -1,4 +1,4 @@
-# Local Mindmap Workspace (Mindmap-First)
+# Grove (Mindmap-First)
 
 * **Author:** nqminhdlvn
 * **Status:** Proposed
@@ -8,7 +8,7 @@
 
 ## Overview
 
-Local Mindmap Workspace is a single-user TypeScript web application (repository licensed under `Apache-2.0` with permissive open-source dependencies) that runs entirely on the user's machine after cloning the repository and installing dependencies. A user starts one Node.js process bound to `http://127.0.0.1:<port>` backed by built-in `node:sqlite`, with no user login, no HTTPS/TLS setup on loopback, and zero outbound network requests at runtime.
+Grove is a single-user TypeScript web application (repository licensed under `Apache-2.0` with permissive open-source dependencies) that runs entirely on the user's machine after cloning the repository and installing dependencies. A user starts one Node.js process bound to `http://127.0.0.1:<port>` backed by built-in `node:sqlite`, with no user login, no HTTPS/TLS setup on loopback, and zero outbound network requests at runtime.
 
 This project draws its visual mindmap baseline from **Drawnix** (`plait-board/drawnix`, an open-source whiteboard and mindmap web application whose hosted `apps/web` shell transmits page-view analytics to `cloud.umami.is` and persists boards in browser IndexedDB via `localforage`), **Plait** (`worktile/plait`, the MIT-licensed `@plait/*` drawing framework), and **Slate** (the rich-text AST editor used for mindmap node content). In v1, the application focuses on mindmap creation, navigation, and offline export: interactive tree editing, one-way Markdown-to-mindmap import, multi-board storage in a local `.db` file, versioned JSON backup/import, `Light` / `Dark` / `System` (`prefers-color-scheme`) themes, and client-side exports to PNG, JPEG, and PDF. Broader whiteboard features (standalone diagram shapes, freeform arrows, freehand drawing, Mermaid-to-flowchart, and pasted binary node images) are deferred to v2.
 
