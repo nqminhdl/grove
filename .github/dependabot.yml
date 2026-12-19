@@ -10,6 +10,12 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    # Keep Plait and Slate aligned with @plait-board/react-board & react-text (upgrade manually together)
+    ignore:
+      - dependency-name: "@plait/*"
+      - dependency-name: "@plait-board/*"
+      - dependency-name: "slate"
+      - dependency-name: "slate-*"
     commit-message:
       prefix: "chore(deps)"
     labels:
