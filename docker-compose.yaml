@@ -1,0 +1,19 @@
+---
+services:
+  grove:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: grove
+    ports:
+      - "127.0.0.1:47831:47831"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "47831"
+      DB_PATH: "/data/mindmaps.db"
+    volumes:
+      - grove-data:/data
+    restart: unless-stopped
+
+volumes:
+  grove-data:
