@@ -50,7 +50,7 @@ Grove is not a cloud service and it is not a team tool. It is a local workspace 
 
 ## Quick start
 
-Requires **Node.js `>=22.18.0`** (built-in `node:sqlite` and native TypeScript execution; `.nvmrc` pins `22.18.0`).
+Requires **Node.js `>=26.15.1`** (built-in `node:sqlite` and native TypeScript execution; `.nvmrc` pins `26.15.1`).
 
 ```bash
 git clone <your-repo-url>
