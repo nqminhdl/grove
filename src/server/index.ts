@@ -24,6 +24,7 @@ import {
 
 export interface AppServerOptions {
   port: number;
+  host?: string;
   dbPath: string;
   dev?: boolean;
   clientDistDir?: string;
@@ -263,7 +264,7 @@ export async function startAppServer(options: AppServerOptions): Promise<Running
         reject(err);
       };
       server.once('error', onError);
-      server.listen(options.port, '127.0.0.1', () => {
+      server.listen(options.port, options.host ?? '127.0.0.1', () => {
         server.off('error', onError);
         const addr = server.address();
         if (addr !== null && typeof addr === 'object') {
@@ -347,6 +348,7 @@ async function runCli(): Promise<void> {
 
     const running = await startAppServer({
       port: cli.port,
+      host: cli.host,
       dbPath: cli.dbPath,
       dev: cli.dev,
     });

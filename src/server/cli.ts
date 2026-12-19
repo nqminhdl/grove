@@ -3,6 +3,7 @@ import { DEFAULT_DB_PATH, DEFAULT_PORT } from '../shared/limits.ts';
 
 export interface CliOptions {
   port: number;
+  host: string;
   dbPath: string;
   dev: boolean;
   dbCheck: boolean;
@@ -75,6 +76,10 @@ export function parseCliArgs(
     ? parsePortValue(env.PORT, 'PORT')
     : DEFAULT_PORT;
 
+  let host = env.HOST !== undefined && env.HOST.trim() !== ''
+    ? env.HOST.trim()
+    : '127.0.0.1';
+
   let rawDbPath = env.DB_PATH !== undefined && env.DB_PATH.trim() !== ''
     ? env.DB_PATH
     : DEFAULT_DB_PATH;
@@ -114,6 +119,23 @@ export function parseCliArgs(
       port = parsePortValue(arg.slice('--port='.length), '--port');
       continue;
     }
+    if (arg === '--host') {
+      const next = argv[i + 1];
+      if (next === undefined || next.trim() === '') {
+        throw new CliConfigError('Missing value after --host.');
+      }
+      host = next.trim();
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith('--host=')) {
+      const val = arg.slice('--host='.length).trim();
+      if (val === '') {
+        throw new CliConfigError('Missing value after --host=.');
+      }
+      host = val;
+      continue;
+    }
     if (arg === '--db') {
       const next = argv[i + 1];
       if (next === undefined) {
@@ -133,6 +155,7 @@ export function parseCliArgs(
 
   return {
     port,
+    host,
     dbPath: resolveDbPath(rawDbPath, cwd),
     dev,
     dbCheck,
@@ -146,6 +169,7 @@ export function formatCliHelp(): string {
     '',
     'Options:',
     `  --port <number>   Loopback TCP port (default: PORT env or ${DEFAULT_PORT})`,
+    '  --host <address>  Bind address (default: HOST env or 127.0.0.1)',
     `  --db <path>       SQLite database path (default: DB_PATH env or ${DEFAULT_DB_PATH})`,
     '  --dev             Mount Vite development middleware on loopback origin',
     '  --db-check        Run PRAGMA integrity_check, print counts, and exit',
