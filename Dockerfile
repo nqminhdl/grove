@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM node:22.18.0-slim AS builder
+FROM node:26.15.0-slim AS builder
 WORKDIR /app
 
 COPY package.json package-lock.json ./
@@ -10,7 +10,7 @@ COPY index.html tsconfig.json vite.config.ts ./
 COPY src ./src
 RUN npm run build
 
-FROM node:22.18.0-slim AS runner
+FROM node:26.15.0-slim AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production \
