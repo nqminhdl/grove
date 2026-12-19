@@ -14,7 +14,7 @@
     "start": "node --disable-warning=ExperimentalWarning ./src/server/index.ts",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test": "node --disable-warning=ExperimentalWarning --test ./tests/unit ./tests/integration",
+    "test": "node --disable-warning=ExperimentalWarning --test 'tests/unit/*.test.ts' 'tests/integration/*.test.ts'",
     "test:e2e": "playwright test",
     "check:licenses": "node --disable-warning=ExperimentalWarning ./scripts/checkLicenses.ts --check",
     "db:check": "node --disable-warning=ExperimentalWarning ./src/server/index.ts --db-check"
