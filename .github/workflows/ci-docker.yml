@@ -2,7 +2,7 @@ name: CI and Docker Publish
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
   pull_request:
     branches: [main]
 
