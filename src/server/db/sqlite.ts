@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { APP_SCHEMA_VERSION } from '../../shared/limits.ts';
+import { DB_USER_VERSION } from '../../shared/limits.ts';
 import {
   assertRawDocumentWithinBounds,
   BoardDocumentSchema,
@@ -30,6 +30,7 @@ export interface DbCheckReport {
   settingCount: number;
   assetCount: number;
   folderCount: number;
+  chatMessageCount: number;
   pragmas: SqlitePragmaState;
 }
 
@@ -157,7 +158,19 @@ function initializeSchemaV2(db: DatabaseSync): void {
         content_text
       );
 
-      PRAGMA user_version = ${APP_SCHEMA_VERSION};
+      CREATE TABLE IF NOT EXISTS chat_messages (
+        id TEXT PRIMARY KEY,
+        board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+        role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
+        content TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        seq INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_chat_messages_board_seq
+        ON chat_messages (board_id, seq);
+
+      PRAGMA user_version = ${DB_USER_VERSION};
     `);
   });
 }
@@ -213,11 +226,11 @@ async function migrateV1ToV2(
 
   runImmediate(db, () => {
     const currentVersion = Number(readSinglePragmaValue(db, 'user_version'));
-    if (currentVersion >= APP_SCHEMA_VERSION) {
+    if (currentVersion >= 2) {
       return;
     }
     if (currentVersion !== 1) {
-      throw new SchemaVersionError(currentVersion, APP_SCHEMA_VERSION);
+      throw new SchemaVersionError(currentVersion, DB_USER_VERSION);
     }
 
     db.exec(`
@@ -304,12 +317,58 @@ async function migrateV1ToV2(
       insertFts.run(row.id, row.title, tagsText, contentText);
     }
 
-    db.exec(`PRAGMA user_version = ${APP_SCHEMA_VERSION};`);
+    db.exec(`PRAGMA user_version = 2;`);
+  });
+}
+
+async function migrateV2ToV3(
+  db: DatabaseSync,
+  sqlite: SqliteModule,
+  dbPath: string,
+): Promise<void> {
+  if (dbPath !== ':memory:' && fs.existsSync(dbPath)) {
+    const backupsDir = path.join(path.dirname(dbPath), 'backups');
+    fs.mkdirSync(backupsDir, { recursive: true });
+    const backupFile = path.join(backupsDir, `pre-v3-${Date.now()}.db`);
+    const tmpBackupFile = `${backupFile}.tmp`;
+    try {
+      await sqlite.backup(db, tmpBackupFile);
+      fs.renameSync(tmpBackupFile, backupFile);
+    } catch (error) {
+      fs.rmSync(tmpBackupFile, { force: true });
+      throw error;
+    }
+  }
+
+  runImmediate(db, () => {
+    const currentVersion = Number(readSinglePragmaValue(db, 'user_version'));
+    if (currentVersion >= DB_USER_VERSION) {
+      return;
+    }
+    if (currentVersion !== 2) {
+      throw new SchemaVersionError(currentVersion, DB_USER_VERSION);
+    }
+
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS chat_messages (
+        id TEXT PRIMARY KEY,
+        board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+        role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
+        content TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        seq INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_chat_messages_board_seq
+        ON chat_messages (board_id, seq);
+
+      PRAGMA user_version = ${DB_USER_VERSION};
+    `);
   });
 }
 
 function ensureRequiredTablesExist(db: DatabaseSync): void {
-  const required = ['boards', 'settings', 'folders', 'assets', 'board_assets', 'boards_fts'];
+  const required = ['boards', 'settings', 'folders', 'assets', 'board_assets', 'boards_fts', 'chat_messages'];
   const rows = db
     .prepare(
       `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${required.map(() => '?').join(', ')});`,
@@ -319,7 +378,7 @@ function ensureRequiredTablesExist(db: DatabaseSync): void {
   const missing = required.filter((name) => !names.has(name));
   if (missing.length > 0) {
     throw new Error(
-      `Database has user_version = ${APP_SCHEMA_VERSION} but required tables (${missing.join(', ')}) are missing.`,
+      `Database has user_version = ${DB_USER_VERSION} but required tables (${missing.join(', ')}) are missing.`,
     );
   }
   const assetCols = db.prepare('PRAGMA table_info(assets);').all() as Array<{ name: string }>;
@@ -392,15 +451,19 @@ export async function openMindmapDatabase(dbPath: string): Promise<SqliteDatabas
     };
 
     const userVersion = Number(readSinglePragmaValue(db, 'user_version'));
-    if (!Number.isInteger(userVersion) || userVersion < 0 || userVersion > APP_SCHEMA_VERSION) {
-      throw new SchemaVersionError(userVersion, APP_SCHEMA_VERSION);
+    if (!Number.isInteger(userVersion) || userVersion < 0 || userVersion > DB_USER_VERSION) {
+      throw new SchemaVersionError(userVersion, DB_USER_VERSION);
     }
 
     if (userVersion === 0) {
       initializeSchemaV2(db);
-    } else if (userVersion === 1) {
-      await migrateV1ToV2(db, sqlite, dbPath);
     } else {
+      if (userVersion === 1) {
+        await migrateV1ToV2(db, sqlite, dbPath);
+      }
+      if (Number(readSinglePragmaValue(db, 'user_version')) === 2) {
+        await migrateV2ToV3(db, sqlite, dbPath);
+      }
       ensureRequiredTablesExist(db);
     }
 
@@ -426,6 +489,9 @@ export async function openMindmapDatabase(dbPath: string): Promise<SqliteDatabas
       const foldersCountRow = db.prepare('SELECT COUNT(*) AS count FROM folders;').get() as
         | { count: number | bigint }
         | undefined;
+      const chatMessagesCountRow = db.prepare('SELECT COUNT(*) AS count FROM chat_messages;').get() as
+        | { count: number | bigint }
+        | undefined;
 
       return {
         integrityCheck,
@@ -434,6 +500,7 @@ export async function openMindmapDatabase(dbPath: string): Promise<SqliteDatabas
         settingCount: Number(settingsCountRow?.count ?? 0),
         assetCount: Number(assetsCountRow?.count ?? 0),
         folderCount: Number(foldersCountRow?.count ?? 0),
+        chatMessageCount: Number(chatMessagesCountRow?.count ?? 0),
         pragmas,
       };
     };

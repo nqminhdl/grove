@@ -26,6 +26,7 @@ export interface AppServerOptions {
   port: number;
   host?: string;
   dbPath: string;
+  lmStudioUrl?: string;
   dev?: boolean;
   clientDistDir?: string;
 }
@@ -193,7 +194,12 @@ export async function startAppServer(options: AppServerOptions): Promise<Running
     }
 
     if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
-      void handleApiRequest(req, res, url, { repo, dbHandle, boundPort }).catch((err) => {
+      void handleApiRequest(req, res, url, {
+        repo,
+        dbHandle,
+        boundPort,
+        lmStudioUrl: options.lmStudioUrl,
+      }).catch((err) => {
         logStderr('error', {
           op: 'api.unhandled',
           errorCode: 'INTERNAL_ERROR',
@@ -337,6 +343,7 @@ async function runCli(): Promise<void> {
             `settings: ${report.settingCount}`,
             `assets: ${report.assetCount}`,
             `folders: ${report.folderCount}`,
+            `chat_messages: ${report.chatMessageCount}`,
             `pragmas: journal_mode=${report.pragmas.journalMode} synchronous=${report.pragmas.synchronous} busy_timeout=${report.pragmas.busyTimeout} foreign_keys=${report.pragmas.foreignKeys}`,
           ].join('\n') + '\n',
         );
@@ -350,6 +357,7 @@ async function runCli(): Promise<void> {
       port: cli.port,
       host: cli.host,
       dbPath: cli.dbPath,
+      lmStudioUrl: cli.lmStudioUrl,
       dev: cli.dev,
     });
 

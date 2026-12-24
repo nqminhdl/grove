@@ -35,7 +35,7 @@ describe('SQLite repository and database initialization', () => {
         assert.equal(handle.pragmas.synchronous, 1);
         assert.equal(handle.pragmas.busyTimeout, 5000);
         assert.equal(handle.pragmas.foreignKeys, 1);
-        assert.equal(handle.getUserVersion(), 2);
+        assert.equal(handle.getUserVersion(), 3);
 
         const check = handle.runDbCheck();
         assert.equal(check.integrityCheck, 'ok');
@@ -43,6 +43,7 @@ describe('SQLite repository and database initialization', () => {
         assert.equal(check.settingCount, 0);
         assert.equal(check.assetCount, 0);
         assert.equal(check.folderCount, 0);
+        assert.equal(check.chatMessageCount, 0);
 
         // Simulate future v99 database to test downgrade protection.
         handle.db.exec('PRAGMA user_version = 99;');
@@ -79,9 +80,10 @@ describe('SQLite repository and database initialization', () => {
 
       const migratedHandle = await openMindmapDatabase(v1Path);
       try {
-        assert.equal(migratedHandle.getUserVersion(), 2);
+        assert.equal(migratedHandle.getUserVersion(), 3);
         const backups = fs.readdirSync(path.join(dir, 'backups'));
         assert.ok(backups.some((f) => f.startsWith('pre-v2-') && f.endsWith('.db')));
+        assert.ok(backups.some((f) => f.startsWith('pre-v3-') && f.endsWith('.db')));
 
         const repo = new BoardRepository(migratedHandle);
         const found = repo.searchBoards({ q: 'Migrated' });
