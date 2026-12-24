@@ -65,7 +65,7 @@ async function startMockLmStudio(): Promise<{
   };
 }
 
-test('streams chat, pulses Confirm to Ship, ships Markdown & Mermaid to new boards, and persists history', async ({
+test('streams chat, pulses Confirm to Ship, updates current board with Markdown & Mermaid, and persists history', async ({
   page,
 }) => {
   const mockLlm = await startMockLmStudio();
@@ -95,30 +95,34 @@ test('streams chat, pulses Confirm to Ship, ships Markdown & Mermaid to new boar
     const shipBtn = page.getByTestId('confirm-to-ship-btn');
     await expect(shipBtn).toHaveClass(/chat-ship-pulse/, { timeout: 7500 });
 
-    // Ship as Markdown -> creates new board titled "E2E Shipped Map"
-    await shipBtn.click();
-    await expect(page.locator('.board-title-badge')).toHaveText('E2E Shipped Map');
+    // Remember original board count and title
+    const boardCountBefore = await page.locator('.board-item').count();
+    const originalTitle = await page.locator('.board-title-badge').textContent();
 
-    // Switch back to original board and reload -> chat history persists
-    await page.locator('.board-item .board-item-main').nth(1).click();
-    await expect(panel).toContainText('Plan a weekend app');
+    // Ship as Markdown -> updates the CURRENT board in place (no new board created)
+    await shipBtn.click();
+    await expect(page.locator('.board-item')).toHaveCount(boardCountBefore);
+    await expect(page.locator('.board-title-badge')).toHaveText(originalTitle ?? '');
+    await expect(page.locator('.canvas-workspace')).toContainText('E2E Shipped Map');
+
+    // Reload -> both updated graph and chat history persist on the same board
     await page.reload({ waitUntil: 'networkidle' });
     await expect(panel).toBeVisible();
-    await page.locator('.board-item .board-item-main').nth(1).click();
     await expect(panel).toContainText('Here is a plan for Alpha and Beta.');
+    await expect(page.locator('.canvas-workspace')).toContainText('E2E Shipped Map');
 
-    // Malformed Mermaid output shows error banner without creating a board
-    const boardCountBefore = await page.locator('.board-item').count();
+    // Malformed Mermaid output shows error banner without mutating board count
     await panel.locator('select.chat-format-select').selectOption('mermaid');
     mockLlm.setShipOutput('```mermaid\nnot valid mermaid syntax\n```');
     await shipBtn.click();
     await expect(page.getByTestId('chat-ship-error')).toBeVisible();
     expect(await page.locator('.board-item').count()).toBe(boardCountBefore);
 
-    // Valid Mermaid output creates a new board
+    // Valid Mermaid output updates the current board in place (still no new board created)
     mockLlm.setShipOutput('```mermaid\nflowchart TD\n  A[Start] --> B[End]\n```');
     await page.getByTestId('chat-ship-error').getByRole('button', { name: 'Retry formatting' }).click();
-    await expect(page.locator('.board-item')).toHaveCount(boardCountBefore + 1);
+    await expect(page.getByTestId('chat-ship-error')).toBeHidden();
+    await expect(page.locator('.board-item')).toHaveCount(boardCountBefore);
   } finally {
     await app.close();
     await mockLlm.close();

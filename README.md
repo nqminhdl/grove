@@ -118,7 +118,7 @@ Grove detects your OS and shows `Cmd` on macOS or `Ctrl` on Windows/Linux. Hover
 Grove includes a collapsible **Chat** panel that connects to a user-managed LM Studio server running on the same machine (for example Gemma on a Mac mini M4). Outbound HTTP traffic occurs **only** to the configured loopback LM Studio endpoint when you open the chat panel, send a message, or click **Confirm to Ship**. All browser requests remain on Grove's `connect-src 'self'` origin.
 
 * Run Grove natively on macOS Node `>=22.18.0` so `http://127.0.0.1:1234/v1` is directly reachable (Docker requires container-to-host networking and macOS bind-mount WAL caveats).
-* Click **Confirm to Ship** after brainstorming to convert the thread into a new board (Markdown outline by default, or Mermaid via the format toggle).
+* Click **Confirm to Ship** after brainstorming to update the current board in place (Markdown outline by default, or Mermaid via the format toggle).
 * Chat history is stored per board in SQLite (`chat_messages`, schema `user_version = 3`). If LM Studio is offline, board editing, saving, export, and viewing existing chat history continue to work.
 
 ## Privacy and security

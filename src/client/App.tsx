@@ -497,16 +497,19 @@ export function App() {
         <ChatPanel
           open={showChatPanel}
           activeBoardId={session.activeBoard?.id ?? null}
-          activeBoardTitle={session.activeBoard?.title ?? null}
           onClose={() => toggleChatPanel(false)}
           getBoardOutline={() => {
             const doc = session.draftDocRef.current ?? session.activeBoard?.document ?? null;
             return doc !== null ? serializeBoardOutline(doc) : '';
           }}
-          onCreateShippedBoard={async (title, doc) => {
-            await session.createBoard(title, doc);
-            setSelection(EMPTY_SELECTION);
-            setActiveTool('selection');
+          onReplaceBoardDocument={async (doc) => {
+            const replaced = await session.replaceActiveBoardDocument(doc);
+            if (replaced) {
+              setSelection(EMPTY_SELECTION);
+              setActiveTool('selection');
+              setReloadEpoch((prev) => prev + 1);
+            }
+            return replaced;
           }}
         />
       </div>

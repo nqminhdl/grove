@@ -11,7 +11,7 @@ import {
   type ChatMessage,
   type ChatShipFormat,
 } from '../../shared/chat.ts';
-import { BoardDocumentSchema, extractMindTopicText, type BoardDocument } from '../../shared/schema.ts';
+import { BoardDocumentSchema, type BoardDocument } from '../../shared/schema.ts';
 import { apiClient, ApiClientError } from '../api/client.ts';
 import { convertMarkdownToMindmap } from '../editor/markdownImport.ts';
 import { convertMermaidToPlaitElements } from '../editor/mermaidImport.ts';
@@ -19,48 +19,28 @@ import { convertMermaidToPlaitElements } from '../editor/mermaidImport.ts';
 interface ChatPanelProps {
   open: boolean;
   activeBoardId: string | null;
-  activeBoardTitle: string | null;
   onClose: () => void;
   getBoardOutline: () => string;
-  onCreateShippedBoard: (title: string, doc: BoardDocument) => Promise<void>;
+  onReplaceBoardDocument: (doc: BoardDocument) => Promise<boolean>;
 }
 
 function byteLengthUtf8(value: string): number {
   return new TextEncoder().encode(value).byteLength;
 }
 
-function deriveShippedTitle(
-  format: ChatShipFormat,
-  doc: BoardDocument,
-  fallbackTitle: string | null,
-): string {
-  if (format === 'markdown') {
-    const firstMind = doc.elements.find((el) => el.type === 'mindmap');
-    if (firstMind !== undefined && 'data' in firstMind && firstMind.data?.topic) {
-      const topic = extractMindTopicText(firstMind.data.topic).trim();
-      if (topic.length > 0) {
-        return topic.slice(0, 80);
-      }
-    }
-  }
-  const base = (fallbackTitle ?? 'Untitled Board').trim();
-  return `${base} (Shipped)`.slice(0, 80);
-}
-
 export function ChatPanel({
   open,
   activeBoardId,
-  activeBoardTitle,
   onClose,
   getBoardOutline,
-  onCreateShippedBoard,
+  onReplaceBoardDocument,
 }: ChatPanelProps) {
   const [health, setHealth] = useState<ChatHealthResponse | null>(null);
   const [checkingHealth, setCheckingHealth] = useState(false);
   const [selectedModel, setSelectedModel] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
-  const [includeBoardOutline, setIncludeBoardOutline] = useState(false);
+  const [includeBoardOutline, setIncludeBoardOutline] = useState(true);
   const [shipFormat, setShipFormat] = useState<ChatShipFormat>('markdown');
   const [streaming, setStreaming] = useState(false);
   const [streamingText, setStreamingText] = useState('');
@@ -353,8 +333,10 @@ export function ChatPanel({
         return;
       }
 
-      const title = deriveShippedTitle(shipFormat, validated.data, activeBoardTitle);
-      await onCreateShippedBoard(title, validated.data);
+      const replaced = await onReplaceBoardDocument(validated.data);
+      if (!replaced) {
+        setShipError('Could not update the current board. Resolve any save conflict and retry.');
+      }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         return;
@@ -471,13 +453,16 @@ export function ChatPanel({
 
       <div className="chat-ship-bar">
         <div className="chat-ship-controls">
-          <label className="chat-context-toggle">
+          <label
+            className="chat-context-toggle"
+            title="Send the current board outline so changes update your existing graph instead of starting from scratch."
+          >
             <input
               type="checkbox"
               checked={includeBoardOutline}
               onChange={(e) => setIncludeBoardOutline(e.target.checked)}
             />
-            <span>Include current board outline</span>
+            <span>Update current board</span>
           </label>
           <select
             className="chat-format-select"
