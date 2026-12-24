@@ -1,8 +1,10 @@
-import { AlertTriangle, RefreshCw, X } from 'lucide-react';
+import { AlertTriangle, MessageSquare, RefreshCw, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { serializeBoardOutline } from '../shared/chat.ts';
 import type { MindmapTemplateId } from '../shared/limits.ts';
 import type { MindElement } from '../shared/schema.ts';
 import { BackupModal } from './components/BackupModal.tsx';
+import { ChatPanel } from './components/ChatPanel.tsx';
 import { DrawFormatPopover } from './components/DrawFormatPopover.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { ExportModal, type ExportPreviewResult } from './components/ExportModal.tsx';
@@ -69,6 +71,24 @@ export function App() {
   const [showBackupModal, setShowBackupModal] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
   const [showShortcutModal, setShowShortcutModal] = useState(false);
+  const [showChatPanel, setShowChatPanel] = useState(() => {
+    try {
+      return window.localStorage.getItem('grove.chatPanel.open') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const toggleChatPanel = useCallback((next?: boolean): void => {
+    setShowChatPanel((prev) => {
+      const value = next ?? !prev;
+      try {
+        window.localStorage.setItem('grove.chatPanel.open', value ? 'true' : 'false');
+      } catch {
+        // Ignore storage quota/privacy failures.
+      }
+      return value;
+    });
+  }, []);
   const [newBoardModalDefaults, setNewBoardModalDefaults] = useState<{
     open: boolean;
     title: string;
@@ -261,6 +281,15 @@ export function App() {
         />
 
         <div className="app-header-right">
+          <button
+            type="button"
+            className={`text-btn${showChatPanel ? ' primary' : ''}`}
+            onClick={() => toggleChatPanel()}
+            data-testid="toggle-chat-panel-btn"
+          >
+            <MessageSquare size={14} />
+            Chat
+          </button>
           {(session.saveStatus === 'failed' || session.saveStatus === 'disconnected') && (
             <button
               type="button"
@@ -464,6 +493,25 @@ export function App() {
             </div>
           )}
         </main>
+
+        <ChatPanel
+          open={showChatPanel}
+          activeBoardId={session.activeBoard?.id ?? null}
+          onClose={() => toggleChatPanel(false)}
+          getBoardOutline={() => {
+            const doc = session.draftDocRef.current ?? session.activeBoard?.document ?? null;
+            return doc !== null ? serializeBoardOutline(doc) : '';
+          }}
+          onReplaceBoardDocument={async (doc) => {
+            const replaced = await session.replaceActiveBoardDocument(doc);
+            if (replaced) {
+              setSelection(EMPTY_SELECTION);
+              setActiveTool('selection');
+              setReloadEpoch((prev) => prev + 1);
+            }
+            return replaced;
+          }}
+        />
       </div>
 
       <MarkdownImportModal

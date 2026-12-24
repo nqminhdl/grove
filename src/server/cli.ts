@@ -1,10 +1,11 @@
 import path from 'node:path';
-import { DEFAULT_DB_PATH, DEFAULT_PORT } from '../shared/limits.ts';
+import { DEFAULT_DB_PATH, DEFAULT_LM_STUDIO_URL, DEFAULT_PORT } from '../shared/limits.ts';
 
 export interface CliOptions {
   port: number;
   host: string;
   dbPath: string;
+  lmStudioUrl: string;
   dev: boolean;
   dbCheck: boolean;
   help: boolean;
@@ -86,6 +87,10 @@ export function parseCliArgs(
     ? env.DB_PATH
     : DEFAULT_DB_PATH;
 
+  let lmStudioUrl = env.LM_STUDIO_URL !== undefined && env.LM_STUDIO_URL.trim() !== ''
+    ? env.LM_STUDIO_URL.trim()
+    : DEFAULT_LM_STUDIO_URL;
+
   let dev = false;
   let dbCheck = false;
   let help = false;
@@ -151,6 +156,23 @@ export function parseCliArgs(
       rawDbPath = arg.slice('--db='.length);
       continue;
     }
+    if (arg === '--lm-studio-url') {
+      const next = argv[i + 1];
+      if (next === undefined || next.trim() === '') {
+        throw new CliConfigError('Missing value after --lm-studio-url.');
+      }
+      lmStudioUrl = next.trim();
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith('--lm-studio-url=')) {
+      const val = arg.slice('--lm-studio-url='.length).trim();
+      if (val === '') {
+        throw new CliConfigError('Missing value after --lm-studio-url=.');
+      }
+      lmStudioUrl = val;
+      continue;
+    }
 
     throw new CliConfigError(`Unknown argument: "${arg}". Run with --help to see supported options.`);
   }
@@ -159,6 +181,7 @@ export function parseCliArgs(
     port,
     host,
     dbPath: resolveDbPath(rawDbPath, cwd),
+    lmStudioUrl,
     dev,
     dbCheck,
     help,
@@ -170,11 +193,12 @@ export function formatCliHelp(): string {
     'Usage: node ./src/server/index.ts [options]',
     '',
     'Options:',
-    `  --port <number>   Loopback TCP port (default: PORT env or ${DEFAULT_PORT})`,
-    '  --host <address>  Bind address (default: HOST env or 127.0.0.1)',
-    `  --db <path>       SQLite database path (default: DB_PATH env or ${DEFAULT_DB_PATH})`,
-    '  --dev             Mount Vite development middleware on loopback origin',
-    '  --db-check        Run PRAGMA integrity_check, print counts, and exit',
-    '  -h, --help        Show this help text',
+    `  --port <number>      Loopback TCP port (default: PORT env or ${DEFAULT_PORT})`,
+    '  --host <address>     Bind address (default: HOST env or 127.0.0.1)',
+    `  --db <path>          SQLite database path (default: DB_PATH env or ${DEFAULT_DB_PATH})`,
+    `  --lm-studio-url <u>  Local LM Studio OpenAI API base URL (default: LM_STUDIO_URL env or ${DEFAULT_LM_STUDIO_URL})`,
+    '  --dev                Mount Vite development middleware on loopback origin',
+    '  --db-check           Run PRAGMA integrity_check, print counts, and exit',
+    '  -h, --help           Show this help text',
   ].join('\n');
 }

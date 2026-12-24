@@ -7,6 +7,7 @@ import { performance } from 'node:perf_hooks';
 import { ZodError } from 'zod';
 import {
   APP_SCHEMA_VERSION,
+  DEFAULT_LM_STUDIO_URL,
   MAX_ASSET_UPLOAD_BYTES,
   MAX_BOARD_SAVE_BYTES,
   MAX_SETTINGS_BYTES,
@@ -37,10 +38,19 @@ import {
   validateMutationRequest,
 } from '../security.ts';
 
+import {
+  handleChatHealth,
+  handleClearBoardChat,
+  handleGetBoardChat,
+  handleShipBoardChat,
+  handleStreamBoardChat,
+} from './chatProxy.ts';
+
 interface ApiContext {
   repo: BoardRepository;
   dbHandle: SqliteDatabaseHandle;
   boundPort: number;
+  lmStudioUrl?: string;
 }
 
 class BadUrlEncodingError extends Error {
@@ -315,6 +325,60 @@ export async function handleApiRequest(
       logMeta.sqliteChanges = result.changes;
       sendJson(res, 200, { board: result.board });
       return;
+    }
+
+    if (pathname === '/api/chat/health' && method === 'GET') {
+      logMeta.op = 'chat.health';
+      await handleChatHealth(res, ctx.lmStudioUrl ?? DEFAULT_LM_STUDIO_URL);
+      return;
+    }
+
+    const chatStreamMatch = /^\/api\/boards\/([^/]+)\/chat\/stream$/.exec(pathname);
+    if (chatStreamMatch !== null && method === 'POST') {
+      const boardId = safeDecodeParam(chatStreamMatch[1] ?? '');
+      logMeta.op = 'chat.stream';
+      logMeta.boardId = boardId;
+      await handleStreamBoardChat(
+        req,
+        res,
+        ctx.dbHandle.db,
+        ctx.lmStudioUrl ?? DEFAULT_LM_STUDIO_URL,
+        boardId,
+        requestId,
+      );
+      return;
+    }
+
+    const chatShipMatch = /^\/api\/boards\/([^/]+)\/chat\/ship$/.exec(pathname);
+    if (chatShipMatch !== null && method === 'POST') {
+      const boardId = safeDecodeParam(chatShipMatch[1] ?? '');
+      logMeta.op = 'chat.ship';
+      logMeta.boardId = boardId;
+      await handleShipBoardChat(
+        req,
+        res,
+        ctx.dbHandle.db,
+        ctx.lmStudioUrl ?? DEFAULT_LM_STUDIO_URL,
+        boardId,
+        requestId,
+      );
+      return;
+    }
+
+    const chatBoardMatch = /^\/api\/boards\/([^/]+)\/chat$/.exec(pathname);
+    if (chatBoardMatch !== null) {
+      const boardId = safeDecodeParam(chatBoardMatch[1] ?? '');
+      logMeta.boardId = boardId;
+      if (method === 'GET') {
+        logMeta.op = 'chat.list';
+        handleGetBoardChat(res, url, ctx.dbHandle.db, boardId, requestId);
+        return;
+      }
+      if (method === 'DELETE') {
+        logMeta.op = 'chat.clear';
+        handleClearBoardChat(res, ctx.dbHandle.db, boardId, requestId);
+        return;
+      }
     }
 
     const metaMatch = /^\/api\/boards\/([^/]+)\/meta$/.exec(pathname);

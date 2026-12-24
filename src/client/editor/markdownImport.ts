@@ -326,6 +326,7 @@ function normalizePlaitParsedMindTree(
       type: 'mindmap',
       isRoot: true,
       layout: 'standard',
+      rightNodeCount: Math.ceil(normalizedChildren.length / 2),
       points: [[0, 0]],
       data: {
         topic: topicRes.topic,

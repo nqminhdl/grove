@@ -6,6 +6,14 @@ import {
   type MindmapTemplateId,
 } from '../../shared/limits.ts';
 import type {
+  ChatClearResponse,
+  ChatHealthResponse,
+  ChatListResponse,
+  ChatShipRequest,
+  ChatShipResponse,
+  ChatStreamRequest,
+} from '../../shared/chat.ts';
+import type {
   AssetUploadResponse,
   BackupEnvelope,
   BoardDocument,
@@ -320,5 +328,157 @@ export const apiClient = {
 
   getHealth: async (): Promise<HealthResponse> => {
     return requestJson<HealthResponse>('/api/health');
+  },
+
+  fetchChatHealth: async (): Promise<ChatHealthResponse> => {
+    return requestJson<ChatHealthResponse>('/api/chat/health');
+  },
+
+  fetchBoardChat: async (boardId: string, limit?: number): Promise<ChatListResponse> => {
+    const qs = limit !== undefined ? `?limit=${encodeURIComponent(String(limit))}` : '';
+    return requestJson<ChatListResponse>(`/api/boards/${encodeURIComponent(boardId)}/chat${qs}`);
+  },
+
+  clearBoardChat: async (boardId: string): Promise<ChatClearResponse> => {
+    return requestJson<ChatClearResponse>(`/api/boards/${encodeURIComponent(boardId)}/chat`, {
+      method: 'DELETE',
+    });
+  },
+
+  shipBoardChat: async (
+    boardId: string,
+    payload: ChatShipRequest,
+    signal?: AbortSignal,
+  ): Promise<ChatShipResponse> => {
+    const response = await fetch(`/api/boards/${encodeURIComponent(boardId)}/chat/ship`, {
+      method: 'POST',
+      headers: {
+        [CUSTOM_REQUEST_HEADER]: CUSTOM_REQUEST_HEADER_VALUE,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+      credentials: 'same-origin',
+      signal,
+    });
+    const text = await response.text();
+    let parsed: unknown = null;
+    if (text.length > 0) {
+      try {
+        parsed = JSON.parse(text) as unknown;
+      } catch {
+        parsed = null;
+      }
+    }
+    if (!response.ok) {
+      const errPayload = parsed as Partial<ErrorResponse> | null;
+      throw new ApiClientError(
+        response.status,
+        errPayload?.code ?? `HTTP_${response.status}`,
+        errPayload?.error ?? `Ship request failed with status ${response.status}.`,
+      );
+    }
+    return parsed as ChatShipResponse;
+  },
+
+  streamBoardChat: async (
+    boardId: string,
+    payload: ChatStreamRequest,
+    callbacks: {
+      onDelta: (text: string) => void;
+      onDone: (data: { messageId: string; seq: number; content: string }) => void;
+      onError: (data: { code: string; error: string }) => void;
+    },
+    signal: AbortSignal,
+  ): Promise<void> => {
+    const response = await fetch(`/api/boards/${encodeURIComponent(boardId)}/chat/stream`, {
+      method: 'POST',
+      headers: {
+        [CUSTOM_REQUEST_HEADER]: CUSTOM_REQUEST_HEADER_VALUE,
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify(payload),
+      credentials: 'same-origin',
+      signal,
+    });
+
+    if (!response.ok || response.body === null) {
+      const text = await response.text();
+      let parsed: Partial<ErrorResponse> | null = null;
+      try {
+        parsed = JSON.parse(text) as Partial<ErrorResponse>;
+      } catch {
+        parsed = null;
+      }
+      throw new ApiClientError(
+        response.status,
+        parsed?.code ?? `HTTP_${response.status}`,
+        parsed?.error ?? `Chat stream failed with status ${response.status}.`,
+      );
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    const dispatchBlock = (block: string): void => {
+      const lines = block.split(/\r?\n/);
+      let eventName = 'message';
+      const dataLines: string[] = [];
+      for (const line of lines) {
+        if (line.startsWith('event:')) {
+          eventName = line.slice('event:'.length).trim();
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice('data:'.length).trim());
+        }
+      }
+      if (dataLines.length === 0) {
+        return;
+      }
+      const rawData = dataLines.join('\n');
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(rawData) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      if (eventName === 'delta' && typeof parsed.text === 'string') {
+        callbacks.onDelta(parsed.text);
+      } else if (
+        eventName === 'done' &&
+        typeof parsed.messageId === 'string' &&
+        typeof parsed.seq === 'number' &&
+        typeof parsed.content === 'string'
+      ) {
+        callbacks.onDone({
+          messageId: parsed.messageId,
+          seq: parsed.seq,
+          content: parsed.content,
+        });
+      } else if (eventName === 'error') {
+        callbacks.onError({
+          code: typeof parsed.code === 'string' ? parsed.code : 'UPSTREAM_ERROR',
+          error: typeof parsed.error === 'string' ? parsed.error : 'Stream error.',
+        });
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) {
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true });
+      const blocks = buffer.split(/\r?\n\r?\n/);
+      buffer = blocks.pop() ?? '';
+      for (const block of blocks) {
+        if (block.trim().length > 0) {
+          dispatchBlock(block);
+        }
+      }
+    }
+    if (buffer.trim().length > 0) {
+      dispatchBlock(buffer);
+    }
   },
 };

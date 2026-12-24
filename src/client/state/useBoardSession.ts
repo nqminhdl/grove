@@ -385,6 +385,53 @@ export function useBoardSession(tabSync: TabSyncClient) {
     [deletedBoardRecovery, enqueueBoardSave],
   );
 
+  const replaceActiveBoardDocument = useCallback(
+    async (nextDoc: BoardDocument): Promise<boolean> => {
+      const current = activeBoardRef.current;
+      if (current === null || conflictRef.current !== null || deletedBoardRecovery) {
+        return false;
+      }
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      await (saveChainByBoardRef.current.get(current.id) ?? Promise.resolve());
+
+      const latest = activeBoardRef.current;
+      if (latest === null || latest.id !== current.id || conflictRef.current !== null) {
+        return false;
+      }
+
+      const expectedVersion = Math.max(
+        latest.version,
+        latestSavedVersionRef.current.get(current.id) ?? latest.version,
+      );
+      draftDocRef.current = nextDoc;
+      dirtyRef.current = true;
+      setDirty(true);
+
+      await enqueueBoardSave(current.id, expectedVersion, nextDoc);
+
+      if (conflictRef.current !== null) {
+        return false;
+      }
+
+      setActiveBoard((prev) => {
+        if (prev === null || prev.id !== current.id) {
+          return prev;
+        }
+        const savedVersion = latestSavedVersionRef.current.get(current.id) ?? prev.version;
+        return {
+          ...prev,
+          document: nextDoc,
+          version: savedVersion,
+        };
+      });
+      return true;
+    },
+    [deletedBoardRecovery, enqueueBoardSave],
+  );
+
   const createBoard = useCallback(
     async (
       title: string,
@@ -674,6 +721,7 @@ export function useBoardSession(tabSync: TabSyncClient) {
     refreshFolderList,
     selectBoard: loadBoardById,
     markDocumentEdited,
+    replaceActiveBoardDocument,
     createBoard,
     renameBoard,
     updateBoardMeta,
