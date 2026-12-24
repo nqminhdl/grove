@@ -1,4 +1,4 @@
-import { MessageSquare, RefreshCw, Send, Sparkles, Square, Trash2, X } from 'lucide-react';
+import { MessageSquare, RefreshCw, Send, Settings, Sparkles, Square, Trash2, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CHAT_IDLE_NUDGE_MS,
@@ -48,6 +48,13 @@ export function ChatPanel({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [shipError, setShipError] = useState<string | null>(null);
   const [idlePulse, setIdlePulse] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [settingsUrl, setSettingsUrl] = useState('');
+  const [settingsUsername, setSettingsUsername] = useState('');
+  const [settingsPassword, setSettingsPassword] = useState('');
+  const [settingsHasPassword, setSettingsHasPassword] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
 
   const streamAbortRef = useRef<AbortController | null>(null);
   const shipAbortRef = useRef<AbortController | null>(null);
@@ -92,12 +99,51 @@ export function ChatPanel({
     }
   }, []);
 
-  // Probe health only when panel opens.
+  const loadSettings = useCallback(async (): Promise<void> => {
+    try {
+      const cfg = await apiClient.fetchChatSettings();
+      setSettingsUrl(cfg.baseUrl);
+      setSettingsUsername(cfg.username);
+      setSettingsHasPassword(cfg.hasPassword);
+      setSettingsPassword('');
+      setSettingsError(null);
+    } catch {
+      setSettingsError('Could not load connection settings.');
+    }
+  }, []);
+
+  const handleSaveSettings = async (clearPassword = false): Promise<void> => {
+    setSavingSettings(true);
+    setSettingsError(null);
+    try {
+      const saved = await apiClient.updateChatSettings({
+        baseUrl: settingsUrl.trim(),
+        username: settingsUsername.trim(),
+        ...(clearPassword
+          ? { clearPassword: true }
+          : settingsPassword.length > 0
+            ? { password: settingsPassword }
+            : {}),
+      });
+      setSettingsUrl(saved.baseUrl);
+      setSettingsUsername(saved.username);
+      setSettingsHasPassword(saved.hasPassword);
+      setSettingsPassword('');
+      await checkHealth();
+    } catch (err) {
+      setSettingsError(err instanceof Error ? err.message : 'Failed to save endpoint settings.');
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  // Probe health and load saved endpoint settings when panel opens.
   useEffect(() => {
     if (open) {
       void checkHealth();
+      void loadSettings();
     }
-  }, [open, checkHealth]);
+  }, [open, checkHealth, loadSettings]);
 
   // Load persisted messages and abort any active stream when switching boards or closing panel.
   useEffect(() => {
@@ -369,6 +415,16 @@ export function ChatPanel({
           <button
             type="button"
             className="icon-btn"
+            title="LM Studio connection settings"
+            aria-label="LM Studio connection settings"
+            data-testid="chat-settings-btn"
+            onClick={() => setShowSettings((prev) => !prev)}
+          >
+            <Settings size={14} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
             title="Check LM Studio status"
             aria-label="Check LM Studio status"
             disabled={checkingHealth}
@@ -410,6 +466,71 @@ export function ChatPanel({
           </select>
         )}
       </div>
+
+      {showSettings && (
+        <div className="chat-settings-panel" data-testid="chat-settings-panel">
+          <label className="chat-settings-field">
+            <span>Endpoint URL</span>
+            <input
+              type="text"
+              className="text-input"
+              placeholder="http://127.0.0.1:1234/v1"
+              value={settingsUrl}
+              onChange={(e) => setSettingsUrl(e.target.value)}
+              data-testid="chat-settings-url"
+            />
+          </label>
+          <label className="chat-settings-field">
+            <span>Username (optional)</span>
+            <input
+              type="text"
+              className="text-input"
+              autoComplete="off"
+              value={settingsUsername}
+              onChange={(e) => setSettingsUsername(e.target.value)}
+              data-testid="chat-settings-username"
+            />
+          </label>
+          <label className="chat-settings-field">
+            <span>Password (optional)</span>
+            <input
+              type="password"
+              className="text-input"
+              autoComplete="new-password"
+              placeholder={settingsHasPassword ? 'Saved (leave blank to keep)' : ''}
+              value={settingsPassword}
+              onChange={(e) => setSettingsPassword(e.target.value)}
+              data-testid="chat-settings-password"
+            />
+          </label>
+          {settingsError !== null && (
+            <div className="chat-inline-error" role="alert">
+              {settingsError}
+            </div>
+          )}
+          <div className="chat-settings-actions">
+            {settingsHasPassword && (
+              <button
+                type="button"
+                className="text-btn"
+                disabled={savingSettings}
+                onClick={() => void handleSaveSettings(true)}
+              >
+                Clear password
+              </button>
+            )}
+            <button
+              type="button"
+              className="text-btn primary"
+              disabled={savingSettings || settingsUrl.trim().length === 0}
+              onClick={() => void handleSaveSettings(false)}
+              data-testid="chat-settings-save"
+            >
+              {savingSettings ? 'Saving...' : 'Save & Test'}
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="chat-messages" role="log" aria-live="polite">
         {messages.length === 0 && streamingText.length === 0 && (

@@ -11,6 +11,9 @@ services:
       HOST: "0.0.0.0"
       PORT: "47831"
       DB_PATH: "/data/mindmaps.db"
+      LM_STUDIO_URL: "http://host.docker.internal:1234/v1"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - grove-data:/data
     restart: unless-stopped
