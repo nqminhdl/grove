@@ -142,7 +142,11 @@ function stripNullProperties(value: unknown): unknown {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       if (v !== null && v !== undefined) {
-        out[k] = stripNullProperties(v);
+        if (k === 'rightNodeCount' && typeof v === 'number' && Number.isFinite(v)) {
+          out[k] = Math.max(0, Math.ceil(v));
+        } else {
+          out[k] = stripNullProperties(v);
+        }
       }
     }
     return out;
