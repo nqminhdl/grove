@@ -150,3 +150,68 @@ export function getRecentChatWindow(
 
   return kept.reverse();
 }
+
+export interface LlmConnectionSettings {
+  baseUrl: string;
+  username: string;
+  password: string;
+}
+
+const LLM_CONNECTION_SETTINGS_KEY = 'llm_connection';
+
+export function getLlmConnectionSettings(
+  db: DatabaseSync,
+  defaultBaseUrl: string,
+): LlmConnectionSettings {
+  const row = db
+    .prepare('SELECT value FROM settings WHERE key = ?;')
+    .get(LLM_CONNECTION_SETTINGS_KEY) as { value?: string } | undefined;
+
+  if (row === undefined || typeof row.value !== 'string') {
+    return { baseUrl: defaultBaseUrl, username: '', password: '' };
+  }
+
+  try {
+    const parsed = JSON.parse(row.value) as Partial<LlmConnectionSettings>;
+    return {
+      baseUrl:
+        typeof parsed.baseUrl === 'string' && parsed.baseUrl.trim().length > 0
+          ? parsed.baseUrl.trim()
+          : defaultBaseUrl,
+      username: typeof parsed.username === 'string' ? parsed.username : '',
+      password: typeof parsed.password === 'string' ? parsed.password : '',
+    };
+  } catch {
+    return { baseUrl: defaultBaseUrl, username: '', password: '' };
+  }
+}
+
+export function saveLlmConnectionSettings(
+  db: DatabaseSync,
+  defaultBaseUrl: string,
+  input: {
+    baseUrl: string;
+    username?: string;
+    password?: string;
+    clearPassword?: boolean;
+  },
+): LlmConnectionSettings {
+  const current = getLlmConnectionSettings(db, defaultBaseUrl);
+  const next: LlmConnectionSettings = {
+    baseUrl: input.baseUrl,
+    username: input.username !== undefined ? input.username.trim() : current.username,
+    password: input.clearPassword
+      ? ''
+      : input.password !== undefined && input.password.length > 0
+        ? input.password
+        : current.password,
+  };
+
+  db.prepare(
+    `INSERT INTO settings (key, value)
+     VALUES (?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value;`,
+  ).run(LLM_CONNECTION_SETTINGS_KEY, JSON.stringify(next));
+
+  return next;
+}

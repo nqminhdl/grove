@@ -109,7 +109,7 @@ Grove detects your OS and shows `Cmd` on macOS or `Ctrl` on Windows/Linux. Hover
 | --- | --- |
 | `--port <number>` or `PORT=<number>` | Listening port (default `47831`) |
 | `--db <path>` or `DB_PATH=<path>` | SQLite database path (default `./data/mindmaps.db`) |
-| `--lm-studio-url <url>` or `LM_STUDIO_URL=<url>` | Local LM Studio OpenAI-compatible base URL (default `http://127.0.0.1:1234/v1`; loopback IP literals `127.0.0.1` or `[::1]` only) |
+| `--lm-studio-url <url>` or `LM_STUDIO_URL=<url>` | Default OpenAI-compatible LM Studio base URL (`http://127.0.0.1:1234/v1`). Can also be changed from the **Chat** panel settings icon (supports `http://`, `https://`, and optional Basic Auth). |
 | `--dev` | Mount Vite dev middleware instead of serving `./dist/client/` |
 | `--db-check` | Run `PRAGMA integrity_check` and print table row counts without starting HTTP (`npm run db:check`) |
 
@@ -117,7 +117,10 @@ Grove detects your OS and shows `Cmd` on macOS or `Ctrl` on Windows/Linux. Hover
 
 Grove includes a collapsible **Chat** panel that connects to a user-managed LM Studio server running on the same machine (for example Gemma on a Mac mini M4). Outbound HTTP traffic occurs **only** to the configured loopback LM Studio endpoint when you open the chat panel, send a message, or click **Confirm to Ship**. All browser requests remain on Grove's `connect-src 'self'` origin.
 
-* Run Grove natively on macOS Node `>=22.18.0` so `http://127.0.0.1:1234/v1` is directly reachable (Docker requires container-to-host networking and macOS bind-mount WAL caveats).
+* **Configure endpoint in UI:** Click the gear icon in the **Chat** panel header to set any `http://` or `https://` OpenAI-compatible endpoint (e.g. `http://127.0.0.1:1234/v1`, `http://host.docker.internal:1234/v1`, or a LAN/remote server) plus optional Basic Auth username and password. Settings are stored in SQLite (`settings` key `llm_connection`).
+* **Native (recommended):** Run Grove natively on macOS Node `>=22.18.0` so `http://127.0.0.1:1234/v1` works with zero configuration.
+* **Docker (macOS / Windows):** `docker-compose.yaml` defaults `LM_STUDIO_URL=http://host.docker.internal:1234/v1` with `extra_hosts: ["host.docker.internal:host-gateway"]`, and you can also override the URL in the **Chat** panel settings.
+* **Docker (Linux):** Use `--network=host` (or enter your host IP in the **Chat** panel settings).
 * Click **Confirm to Ship** after brainstorming to update the current board in place (Markdown outline by default, or Mermaid via the format toggle).
 * Chat history is stored per board in SQLite (`chat_messages`, schema `user_version = 3`). If LM Studio is offline, board editing, saving, export, and viewing existing chat history continue to work.
 

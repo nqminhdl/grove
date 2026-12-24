@@ -14,16 +14,21 @@ import {
 import {
   ChatShipRequestSchema,
   ChatStreamRequestSchema,
+  UpdateChatSettingsRequestSchema,
   extractFencedBlock,
   validateLmStudioUrl,
   type ChatHealthResponse,
+  type ChatSettingsResponse,
   type ChatShipFormat,
 } from '../../shared/chat.ts';
 import {
   appendChatMessage,
   clearBoardChat,
+  getLlmConnectionSettings,
   getRecentChatWindow,
   listChatMessages,
+  saveLlmConnectionSettings,
+  type LlmConnectionSettings,
 } from '../db/chatRepository.ts';
 import { logStderr } from '../logger.ts';
 import { readJsonBodyWithLimit } from '../security.ts';
@@ -131,15 +136,73 @@ function sendApiError(
   sendJsonHelper(res, statusCode, { error, code, requestId });
 }
 
+function buildUpstreamHeaders(
+  settings: LlmConnectionSettings,
+  extra: Record<string, string>,
+): Record<string, string> {
+  const headers: Record<string, string> = { ...extra };
+  if (settings.username.length > 0 || settings.password.length > 0) {
+    const token = Buffer.from(`${settings.username}:${settings.password}`, 'utf8').toString('base64');
+    headers.Authorization = `Basic ${token}`;
+  }
+  return headers;
+}
+
+export function handleGetChatSettings(
+  res: http.ServerResponse,
+  db: DatabaseSync,
+  defaultLmStudioUrl: string,
+): void {
+  const settings = getLlmConnectionSettings(db, defaultLmStudioUrl);
+  const payload: ChatSettingsResponse = {
+    baseUrl: settings.baseUrl,
+    username: settings.username,
+    hasPassword: settings.password.length > 0,
+  };
+  sendJsonHelper(res, 200, payload);
+}
+
+export async function handleUpdateChatSettings(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  db: DatabaseSync,
+  defaultLmStudioUrl: string,
+  requestId: string,
+): Promise<void> {
+  const rawBody = await readJsonBodyWithLimit(req, MAX_CHAT_REQUEST_BYTES);
+  const parsed = UpdateChatSettingsRequestSchema.parse(rawBody);
+  const validated = validateLmStudioUrl(parsed.baseUrl);
+  if (!validated.ok) {
+    sendApiError(res, 400, 'VALIDATION_ERROR', validated.message, requestId);
+    return;
+  }
+
+  const saved = saveLlmConnectionSettings(db, defaultLmStudioUrl, {
+    baseUrl: validated.normalizedBaseUrl,
+    username: parsed.username,
+    password: parsed.password,
+    clearPassword: parsed.clearPassword,
+  });
+
+  const payload: ChatSettingsResponse = {
+    baseUrl: saved.baseUrl,
+    username: saved.username,
+    hasPassword: saved.password.length > 0,
+  };
+  sendJsonHelper(res, 200, payload);
+}
+
 export async function handleChatHealth(
   res: http.ServerResponse,
-  lmStudioUrl: string,
+  db: DatabaseSync,
+  defaultLmStudioUrl: string,
 ): Promise<void> {
-  const validated = validateLmStudioUrl(lmStudioUrl);
+  const settings = getLlmConnectionSettings(db, defaultLmStudioUrl);
+  const validated = validateLmStudioUrl(settings.baseUrl);
   if (!validated.ok) {
     const payload: ChatHealthResponse = {
       reachable: false,
-      baseUrl: lmStudioUrl,
+      baseUrl: settings.baseUrl,
       models: [],
       error: validated.message,
     };
@@ -157,7 +220,7 @@ export async function handleChatHealth(
       method: 'GET',
       redirect: 'error',
       signal: controller.signal,
-      headers: { Accept: 'application/json' },
+      headers: buildUpstreamHeaders(settings, { Accept: 'application/json' }),
     });
     if (!upstream.ok) {
       sendJsonHelper(res, 200, {
@@ -233,11 +296,12 @@ export async function handleStreamBoardChat(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   db: DatabaseSync,
-  lmStudioUrl: string,
+  defaultLmStudioUrl: string,
   boardId: string,
   requestId: string,
 ): Promise<void> {
-  const validatedUrl = validateLmStudioUrl(lmStudioUrl);
+  const settings = getLlmConnectionSettings(db, defaultLmStudioUrl);
+  const validatedUrl = validateLmStudioUrl(settings.baseUrl);
   if (!validatedUrl.ok) {
     sendApiError(res, 502, 'LM_STUDIO_UNREACHABLE', validatedUrl.message, requestId);
     return;
@@ -328,10 +392,10 @@ export async function handleStreamBoardChat(
       method: 'POST',
       redirect: 'error',
       signal: controller.signal,
-      headers: {
+      headers: buildUpstreamHeaders(settings, {
         'Content-Type': 'application/json',
         Accept: 'text/event-stream',
-      },
+      }),
       body: JSON.stringify(upstreamBody),
     });
 
@@ -439,11 +503,12 @@ export async function handleShipBoardChat(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   db: DatabaseSync,
-  lmStudioUrl: string,
+  defaultLmStudioUrl: string,
   boardId: string,
   requestId: string,
 ): Promise<void> {
-  const validatedUrl = validateLmStudioUrl(lmStudioUrl);
+  const settings = getLlmConnectionSettings(db, defaultLmStudioUrl);
+  const validatedUrl = validateLmStudioUrl(settings.baseUrl);
   if (!validatedUrl.ok) {
     sendApiError(res, 502, 'LM_STUDIO_UNREACHABLE', validatedUrl.message, requestId);
     return;
@@ -506,10 +571,10 @@ export async function handleShipBoardChat(
       method: 'POST',
       redirect: 'error',
       signal: controller.signal,
-      headers: {
+      headers: buildUpstreamHeaders(settings, {
         'Content-Type': 'application/json',
         Accept: 'application/json',
-      },
+      }),
       body: JSON.stringify(upstreamBody),
     });
 
