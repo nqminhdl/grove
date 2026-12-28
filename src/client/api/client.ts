@@ -9,9 +9,11 @@ import type {
   ChatClearResponse,
   ChatHealthResponse,
   ChatListResponse,
+  ChatSettingsResponse,
   ChatShipRequest,
   ChatShipResponse,
   ChatStreamRequest,
+  UpdateChatSettingsRequest,
 } from '../../shared/chat.ts';
 import type {
   AssetUploadResponse,
@@ -332,6 +334,17 @@ export const apiClient = {
 
   fetchChatHealth: async (): Promise<ChatHealthResponse> => {
     return requestJson<ChatHealthResponse>('/api/chat/health');
+  },
+
+  fetchChatSettings: async (): Promise<ChatSettingsResponse> => {
+    return requestJson<ChatSettingsResponse>('/api/chat/settings');
+  },
+
+  updateChatSettings: async (payload: UpdateChatSettingsRequest): Promise<ChatSettingsResponse> => {
+    return requestJson<ChatSettingsResponse>('/api/chat/settings', {
+      method: 'PUT',
+      body: payload,
+    });
   },
 
   fetchBoardChat: async (boardId: string, limit?: number): Promise<ChatListResponse> => {

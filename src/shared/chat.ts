@@ -83,6 +83,21 @@ export const ChatShipResponseSchema = z.object({
 });
 export type ChatShipResponse = z.infer<typeof ChatShipResponseSchema>;
 
+export const ChatSettingsResponseSchema = z.object({
+  baseUrl: z.string(),
+  username: z.string(),
+  hasPassword: z.boolean(),
+});
+export type ChatSettingsResponse = z.infer<typeof ChatSettingsResponseSchema>;
+
+export const UpdateChatSettingsRequestSchema = z.object({
+  baseUrl: z.string().trim().min(1, 'Endpoint URL cannot be empty.').max(512),
+  username: z.string().max(256).optional(),
+  password: z.string().max(512).optional(),
+  clearPassword: z.boolean().optional(),
+});
+export type UpdateChatSettingsRequest = z.infer<typeof UpdateChatSettingsRequestSchema>;
+
 export interface LmStudioUrlValidationResult {
   ok: true;
   normalizedBaseUrl: string;
@@ -93,39 +108,43 @@ export interface LmStudioUrlValidationError {
   message: string;
 }
 
-const ALLOWED_LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]', '::1']);
-
 /**
- * Validates that an upstream LM Studio URL uses plain HTTP and targets a loopback IP literal
- * (`127.0.0.1` or `[::1]`). Rejects `localhost`, remote hosts, credentials, and non-HTTP schemes.
+ * Validates that a user-configured LM Studio / OpenAI-compatible endpoint URL uses `http:` or
+ * `https:`, has a hostname, and has no query parameters or fragments.
+ * Basic Auth credentials are supplied via dedicated username/password settings fields.
  */
-export function validateLmStudioUrl(rawUrl: string): LmStudioUrlValidationResult | LmStudioUrlValidationError {
+export function validateLmStudioUrl(
+  rawUrl: string,
+): LmStudioUrlValidationResult | LmStudioUrlValidationError {
   const trimmed = rawUrl.trim();
   if (trimmed.length === 0) {
-    return { ok: false, message: 'LM Studio URL cannot be empty.' };
+    return { ok: false, message: 'Endpoint URL cannot be empty.' };
   }
 
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    return { ok: false, message: `Invalid LM Studio URL: "${rawUrl}".` };
+    return { ok: false, message: `Invalid endpoint URL: "${rawUrl}".` };
   }
 
-  if (parsed.protocol !== 'http:') {
-    return { ok: false, message: `Unsupported LM Studio URL scheme "${parsed.protocol}". Only http: is allowed.` };
-  }
-  if (parsed.username !== '' || parsed.password !== '') {
-    return { ok: false, message: 'LM Studio URL must not contain credentials.' };
-  }
-  if (!ALLOWED_LOOPBACK_HOSTS.has(parsed.hostname)) {
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     return {
       ok: false,
-      message: `Disallowed LM Studio host "${parsed.hostname}". Only loopback IP literals (127.0.0.1 or [::1]) are allowed.`,
+      message: `Unsupported URL scheme "${parsed.protocol}". Only http: and https: are allowed.`,
+    };
+  }
+  if (parsed.hostname.length === 0) {
+    return { ok: false, message: 'Endpoint URL must include a hostname.' };
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
+    return {
+      ok: false,
+      message: 'Use the Username and Password fields instead of embedding credentials in the URL.',
     };
   }
   if (parsed.search !== '' || parsed.hash !== '') {
-    return { ok: false, message: 'LM Studio URL must not contain query parameters or fragments.' };
+    return { ok: false, message: 'Endpoint URL must not contain query parameters or fragments.' };
   }
 
   const normalizedPath = parsed.pathname.replace(/\/+$/, '');

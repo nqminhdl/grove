@@ -8,7 +8,7 @@ import {
 import type { BoardDocument } from '../../src/shared/schema.ts';
 
 describe('validateLmStudioUrl', () => {
-  it('accepts loopback IPv4 and IPv6 HTTP URLs and trims trailing slashes', () => {
+  it('accepts http and https endpoints (loopback, Docker, or custom host) and trims trailing slashes', () => {
     const ipv4 = validateLmStudioUrl('http://127.0.0.1:1234/v1/');
     assert.equal(ipv4.ok, true);
     if (ipv4.ok) {
@@ -20,15 +20,26 @@ describe('validateLmStudioUrl', () => {
     if (ipv6.ok) {
       assert.equal(ipv6.normalizedBaseUrl, 'http://[::1]:1234/v1');
     }
+
+    const dockerHost = validateLmStudioUrl('http://host.docker.internal:1234/v1');
+    assert.equal(dockerHost.ok, true);
+    if (dockerHost.ok) {
+      assert.equal(dockerHost.normalizedBaseUrl, 'http://host.docker.internal:1234/v1');
+    }
+
+    const httpsHost = validateLmStudioUrl('https://llm.example.com/v1/');
+    assert.equal(httpsHost.ok, true);
+    if (httpsHost.ok) {
+      assert.equal(httpsHost.normalizedBaseUrl, 'https://llm.example.com/v1');
+    }
   });
 
-  it('rejects localhost, remote hosts, non-HTTP schemes, credentials, and queries', () => {
-    assert.equal(validateLmStudioUrl('http://localhost:1234/v1').ok, false);
-    assert.equal(validateLmStudioUrl('http://example.com:1234/v1').ok, false);
-    assert.equal(validateLmStudioUrl('https://127.0.0.1:1234/v1').ok, false);
+  it('rejects non-HTTP schemes, embedded credentials, queries, fragments, and empty values', () => {
     assert.equal(validateLmStudioUrl('file:///etc/passwd').ok, false);
+    assert.equal(validateLmStudioUrl('ftp://127.0.0.1:1234/v1').ok, false);
     assert.equal(validateLmStudioUrl('http://user:pass@127.0.0.1:1234/v1').ok, false);
     assert.equal(validateLmStudioUrl('http://127.0.0.1:1234/v1?foo=bar').ok, false);
+    assert.equal(validateLmStudioUrl('http://127.0.0.1:1234/v1#frag').ok, false);
     assert.equal(validateLmStudioUrl('').ok, false);
   });
 });

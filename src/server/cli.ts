@@ -196,7 +196,7 @@ export function formatCliHelp(): string {
     `  --port <number>      Loopback TCP port (default: PORT env or ${DEFAULT_PORT})`,
     '  --host <address>     Bind address (default: HOST env or 127.0.0.1)',
     `  --db <path>          SQLite database path (default: DB_PATH env or ${DEFAULT_DB_PATH})`,
-    `  --lm-studio-url <u>  Local LM Studio OpenAI API base URL (default: LM_STUDIO_URL env or ${DEFAULT_LM_STUDIO_URL})`,
+    `  --lm-studio-url <u>  Default LM Studio OpenAI API base URL (default: LM_STUDIO_URL env or ${DEFAULT_LM_STUDIO_URL})`,
     '  --dev                Mount Vite development middleware on loopback origin',
     '  --db-check           Run PRAGMA integrity_check, print counts, and exit',
     '  -h, --help           Show this help text',

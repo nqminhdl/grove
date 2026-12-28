@@ -42,8 +42,10 @@ import {
   handleChatHealth,
   handleClearBoardChat,
   handleGetBoardChat,
+  handleGetChatSettings,
   handleShipBoardChat,
   handleStreamBoardChat,
+  handleUpdateChatSettings,
 } from './chatProxy.ts';
 
 interface ApiContext {
@@ -329,8 +331,27 @@ export async function handleApiRequest(
 
     if (pathname === '/api/chat/health' && method === 'GET') {
       logMeta.op = 'chat.health';
-      await handleChatHealth(res, ctx.lmStudioUrl ?? DEFAULT_LM_STUDIO_URL);
+      await handleChatHealth(res, ctx.dbHandle.db, ctx.lmStudioUrl ?? DEFAULT_LM_STUDIO_URL);
       return;
+    }
+
+    if (pathname === '/api/chat/settings') {
+      if (method === 'GET') {
+        logMeta.op = 'chat.settings.get';
+        handleGetChatSettings(res, ctx.dbHandle.db, ctx.lmStudioUrl ?? DEFAULT_LM_STUDIO_URL);
+        return;
+      }
+      if (method === 'PUT') {
+        logMeta.op = 'chat.settings.put';
+        await handleUpdateChatSettings(
+          req,
+          res,
+          ctx.dbHandle.db,
+          ctx.lmStudioUrl ?? DEFAULT_LM_STUDIO_URL,
+          requestId,
+        );
+        return;
+      }
     }
 
     const chatStreamMatch = /^\/api\/boards\/([^/]+)\/chat\/stream$/.exec(pathname);

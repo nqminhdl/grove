@@ -26,7 +26,7 @@ npm run test:e2e         # Run Playwright E2E tests (Chromium + WebKit)
 ## Non-Negotiable Invariants
 
 - **Loopback security:** Server binds strictly to `127.0.0.1:<port>` and rejects `localhost`. Keep `connect-src 'self'` unchanged (`src/server/security.ts`). Mutating `/api/*` calls must pass `validateMutationRequest` (`Origin`, `Sec-Fetch-Site: same-origin`, `x-requested-with: mindmap-client`, `Content-Type: application/json`).
-- **Local LLM proxy:** `src/server/routes/chatProxy.ts` proxies to LM Studio (`http://127.0.0.1:1234/v1` default; override via `--lm-studio-url` / `LM_STUDIO_URL`). Only `http:` loopback IP literals (`127.0.0.1`, `[::1]`) are allowed, with `redirect: 'error'` on outbound `fetch()`.
+- **Local LLM proxy:** `src/server/routes/chatProxy.ts` proxies to a configurable OpenAI-compatible LM Studio endpoint (`http://127.0.0.1:1234/v1` default; override via `--lm-studio-url` / `LM_STUDIO_URL` or Chat panel settings stored in SQLite `settings.llm_connection`). Allows `http:`/`https:` with optional Basic Auth (`Authorization: Basic`), never echoes saved passwords back from `GET /api/chat/settings`, and keeps `redirect: 'error'` on outbound `fetch()`.
 - **SSE disconnects:** Use `res.on('close')` gated on `!res.writableEnded` (never `req.on('close')`, which fires after the request body finishes reading in Node.js).
 - **Schema versioning:** Keep `APP_SCHEMA_VERSION = 2` (board/backup JSON schema) decoupled from `DB_USER_VERSION = 3` (SQLite `PRAGMA user_version` adding `chat_messages`). Chain migrations (`v1 -> v2 -> v3`) with `.tmp`-renamed `sqlite.backup()` snapshots.
 - **Zod CSP safety:** Call `z.config({ jitless: true })` in any module defining Zod v4 schemas so `script-src 'self'` stays intact.
