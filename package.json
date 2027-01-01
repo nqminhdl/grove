@@ -61,6 +61,6 @@
     "jsdom": "^31.3.0",
     "typescript": "^5.8.0",
     "typescript-eslint": "^8.30.0",
-    "vite": "^6.2.0"
+    "vite": "^8.4.6"
   }
 }
